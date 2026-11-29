@@ -10,10 +10,18 @@ public static class TaskDetail
         ["pycharm64"] = "PyCharm", ["AcroRd32"] = "Acrobat Reader", ["Acrobat"] = "Acrobat",
         ["SumatraPDF"] = "SumatraPDF", ["Obsidian"] = "Obsidian", ["Figma"] = "Figma",
         ["Photoshop"] = "Photoshop", ["Illustrator"] = "Illustrator",
+        ["FL64"] = "FL Studio", ["reaper"] = "REAPER", ["Cubase12"] = "Cubase", ["Cubase13"] = "Cubase",
+        ["Cubase14"] = "Cubase",
     };
 
     public static string AppNames(TaskDefinition t) =>
-        string.Join(" / ", (t.Params.ProcessNames ?? new()).Select(n => Friendly.GetValueOrDefault(n, n)));
+        string.Join(" / ", (t.Params.ProcessNames ?? new()).Select(FriendlyName).Distinct());
+
+    /// <summary>"Ableton Live 12 Suite" → "Ableton Live": editions and versions read as one app.</summary>
+    private static string FriendlyName(string process) =>
+        Friendly.TryGetValue(process, out var name) ? name
+        : process.StartsWith("Ableton Live", StringComparison.OrdinalIgnoreCase) ? "Ableton Live"
+        : process;
 
     public static string Describe(TaskDefinition t)
     {

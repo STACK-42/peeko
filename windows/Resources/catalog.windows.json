@@ -54,6 +54,33 @@
       }
     },
     {
+      "id": "music-practice",
+      "title": "Practice music for 30 minutes",
+      "type": "appTime",
+      "icon": "music.note",
+      "params": {
+        "processNames": [
+          "FL64",
+          "Ableton Live 12 Suite",
+          "Ableton Live 12 Standard",
+          "Ableton Live 12 Intro",
+          "Ableton Live 12 Lite",
+          "Ableton Live 11 Suite",
+          "Ableton Live 11 Standard",
+          "Ableton Live 11 Intro",
+          "Ableton Live 11 Lite",
+          "reaper",
+          "Cubase12",
+          "Cubase13",
+          "Cubase14",
+          "Studio One",
+          "Bitwig Studio"
+        ],
+        "minutes": 30,
+        "idleCutoffSeconds": 300
+      }
+    },
+    {
       "id": "design-practice",
       "title": "Design for 30 minutes",
       "type": "appTime",

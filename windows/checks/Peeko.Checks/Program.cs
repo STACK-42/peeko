@@ -17,6 +17,59 @@ var read = new TaskDefinition
     Params = new TaskParams { ProcessNames = new() { "AcroRd32" }, Minutes = 1, IdleCutoffSeconds = 120 },
 };
 
+// --- custom tasks and Mac compatibility
+{
+    var uuid = new System.Text.RegularExpressions.Regex("^custom-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
+    var time = TaskDefinition.CustomAppTime("FL64", "FL Studio", 45);
+    string Compact(object o) => System.Text.RegularExpressions.Regex.Replace(JsonSerializer.Serialize(o, Store.Json), @"\s", "");
+    var json = Compact(time);
+    Check("custom app time: the Mac's id shape (custom- + lowercase UUID)", uuid.IsMatch(time.Id) && time.IsCustom);
+    Check("custom app time: the Mac's title, icon and cutoff",
+        time.Title == "45 min in FL Studio" && time.Icon == "timer" && time.Type == VerifierType.AppTime
+        && time.Params.Minutes == 45 && time.Params.IdleCutoffSeconds == 120);
+    Check("custom app time: saved with processNames, in camelCase",
+        json.Contains("\"processNames\":[\"FL64\"]") && json.Contains("\"idleCutoffSeconds\":120") && json.Contains("\"type\":\"appTime\""));
+    var limit = TaskDefinition.CustomAppLimit("chrome", "Chrome", 60);
+    Check("custom app limit: the Mac's title and icon",
+        limit.Title == "Under 60 min in Chrome" && limit.Icon == "hourglass" && limit.Type == VerifierType.AppLimit && Verifiers.IsVerifiable(limit));
+    Check("custom manual: the Mac's id shape too", uuid.IsMatch(TaskDefinition.CustomManual(" Stretch ").Id));
+
+    // A custom task made on the Mac names its app by bundle ID only.
+    var macJson = """
+        {"id":"custom-0b1d","title":"60 min in Xcode","type":"appTime","icon":"timer",
+         "params":{"bundleIDs":["com.apple.dt.Xcode"],"minutes":60,"idleCutoffSeconds":120}}
+        """;
+    var mac = JsonSerializer.Deserialize<TaskDefinition>(macJson, Store.Json)!;
+    Check("mac task: bundle IDs only -> Mac only, not 'any app'", mac.IsMacOnly && !Verifiers.IsVerifiable(mac));
+    var anyApp = TaskDefinition.CustomAppTime("x", "x", 5);
+    anyApp.Params.ProcessNames = null;
+    Check("an app task with no apps at all still means any app", !anyApp.IsMacOnly && Verifiers.IsVerifiable(anyApp));
+    var tracker = new ActivityTracker();
+    var rec = new DayRecord("2026-03-10");
+    tracker.Record(new(t0, "notepad", 0), new[] { mac }, rec);
+    tracker.Record(new(t0.AddSeconds(10), "notepad", 0), new[] { mac }, rec);
+    Check("mac task: never credited from Windows apps", !rec.AccumulatedSeconds.ContainsKey(mac.Id));
+    Check("mac task: its bundleIDs survive a Windows save",
+        Compact(mac).Contains("\"bundleIDs\":[\"com.apple.dt.Xcode\"]"));
+
+    // A preset switched on in the Mac app gets this catalog's processNames, keeping its bundleIDs.
+    var macPreset = JsonSerializer.Deserialize<TaskDefinition>("""
+        {"id":"deep-work","title":"Deep work","type":"appTime","icon":"laptopcomputer",
+         "params":{"bundleIDs":["com.microsoft.VSCode"],"minutes":90}}
+        """, Store.Json)!;
+    var winPreset = new TaskDefinition
+    {
+        Id = "deep-work", Type = VerifierType.AppTime,
+        Params = new TaskParams { ProcessNames = new() { "Code" }, Minutes = 90 },
+    };
+    var adopted = Catalog.AdoptProcessNames(new[] { macPreset, mac }, new[] { winPreset });
+    Check("mac preset: adopts Windows processNames, so it ticks on both",
+        adopted && macPreset.Params.ProcessNames!.SequenceEqual(new[] { "Code" }) && Verifiers.IsVerifiable(macPreset)
+        && JsonSerializer.Serialize(macPreset, Store.Json).Contains("com.microsoft.VSCode"));
+    Check("mac preset: custom tasks have no preset to adopt from", mac.Params.ProcessNames is null);
+    Check("mac preset: nothing to adopt -> unchanged", !Catalog.AdoptProcessNames(new[] { macPreset }, new[] { winPreset }));
+}
+
 // --- tracker
 {
     var tracker = new ActivityTracker();
@@ -736,6 +789,26 @@ DayRecord Spans(params (DateTimeOffset s, DateTimeOffset e)[] spans)
         && cat.Presets.Where(p => p.Type is VerifierType.FolderActivity or VerifierType.GitCommits)
             .All(p => string.IsNullOrEmpty(p.Params.Path)));
     Check("preset ids are unique", cat.Presets.Select(p => p.Id).Distinct().Count() == cat.Presets.Count);
+
+    var music = cat.Presets.FirstOrDefault(p => p.Id == "music-practice");
+    Check("music preset: one name per app on its card",
+        music is not null && TaskDetail.AppNames(music) == "FL Studio / Ableton Live / REAPER / Cubase / Studio One / Bitwig Studio");
+
+    // Every app-time preset on the Mac has a twin here with processNames, so a tasks.json from the
+    // Mac adopts them (Catalog.AdoptProcessNames) instead of showing "Mac only".
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Resources", "catalog.json"))) dir = dir.Parent;
+    if (dir is null) Check("found the macOS catalog to compare with", false);
+    else
+    {
+        var mac = Store.LoadCatalog(Path.Combine(dir.FullName, "Resources", "catalog.json"));
+        var missing = mac.Presets
+            .Where(p => p.Type is VerifierType.AppTime or VerifierType.AppLimit && p.IsMacOnly)   // names Mac apps; an empty list ("any app", like screen time) works anywhere
+            .Where(p => cat.Presets.FirstOrDefault(w => w.Id == p.Id) is not { Params.ProcessNames.Count: > 0 })
+            .Select(p => p.Id).ToList();
+        Check($"every Mac app-time preset has a Windows twin{(missing.Count > 0 ? ": missing " + string.Join(", ", missing) : "")}",
+            missing.Count == 0);
+    }
 }
 
 // Tray popover placement: always clear of the taskbar.
