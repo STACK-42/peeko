@@ -18,11 +18,54 @@ public static class LaunchAtLoginDefault
     /// runs from %TEMP%, which won't be there at the next sign-in); that launch is skipped and the
     /// next one tries again, like the Mac retrying when it runs from a disk image.
     /// </summary>
-    public static bool ShouldApply(bool alreadyApplied, string? exePath, string tempDirectory)
+    public static bool ShouldApply(bool alreadyApplied, string? exePath, string tempDirectory) =>
+        !alreadyApplied && !string.IsNullOrEmpty(exePath) && !IsTemporary(exePath, tempDirectory);
+
+    /// <summary>The exe a Run value starts: "C:\…\Peeko.exe" with or without quotes, and any arguments after it dropped.</summary>
+    public static string? PathIn(string? runValue)
     {
-        if (alreadyApplied || string.IsNullOrEmpty(exePath)) return false;
+        var value = runValue?.Trim();
+        if (string.IsNullOrEmpty(value)) return null;
+        if (value[0] == '"')
+        {
+            var end = value.IndexOf('"', 1);
+            return end > 1 ? value[1..end] : null;
+        }
+        var exe = value.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+        return exe > 0 ? value[..(exe + 4)] : value;
+    }
+
+    /// <summary>
+    /// Whether the Run value starts this exe. Settings shows launch at login as on only then, so a
+    /// value left pointing at a moved or deleted copy (issue #6) reads as off instead of quietly failing.
+    /// </summary>
+    public static bool PointsAt(string? runValue, string? exePath) =>
+        PathIn(runValue) is { } path && !string.IsNullOrEmpty(exePath) && SamePath(path, exePath);
+
+    /// <summary>
+    /// Launch at login is on, but for another copy: a newer build unzipped elsewhere, or the old folder
+    /// moved or deleted. Point it at this exe, unless this one runs from a temporary folder.
+    /// </summary>
+    public static bool ShouldRepair(string? runValue, string? exePath, string tempDirectory) =>
+        PathIn(runValue) is not null && !string.IsNullOrEmpty(exePath)
+        && !PointsAt(runValue, exePath) && !IsTemporary(exePath, tempDirectory);
+
+    private static bool IsTemporary(string exePath, string tempDirectory)
+    {
         var temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(tempDirectory)) + Path.DirectorySeparatorChar;
-        return !Path.GetFullPath(exePath).StartsWith(temp, StringComparison.OrdinalIgnoreCase);
+        return Path.GetFullPath(exePath).StartsWith(temp, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool SamePath(string a, string b)
+    {
+        try
+        {
+            return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 }
 
