@@ -190,7 +190,12 @@ internal sealed class TrayContext : ApplicationContext
     private List<TaskDefinition> LoadTasks()
     {
         var list = _store.LoadTaskList();
-        if (list.Tasks.Count > 0) return list.Tasks;
+        if (list.Tasks.Count > 0)
+        {
+            // Presets switched on in the Mac app get this catalog's processNames, so they tick here too.
+            if (Catalog.AdoptProcessNames(list.Tasks, LoadPresets())) _store.Save(list);
+            return list.Tasks;
+        }
 
         var starter = LoadPresets()
             .Where(p => p.Type is VerifierType.Manual or VerifierType.AppTime)

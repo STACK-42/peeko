@@ -56,6 +56,10 @@ internal sealed class PeekoView : Control
     private TaskCategory? _category;
     private bool _hasGitHubToken = CredentialStore.Read(CredentialStore.GitHubToken) is not null;
     private bool _checkingUpdates;
+    // "+ custom app-time task", like the Mac's AppTimeForm: an app, at least / at most, minutes.
+    private (string Process, string Name)? _pickedApp;
+    private int _appMinutes = 30;
+    private bool _appLimit;
 
     /// <summary>True while a dialog this view opened is up, so the popover doesn't hide underneath it.</summary>
     public bool ShowingDialog { get; private set; }
@@ -414,7 +418,7 @@ internal sealed class PeekoView : Control
             }
             else if (!Verifiers.IsVerifiable(task))
             {
-                var label = VerifierType.IsMacOnly(task.Type) ? "Mac only" : "auto · soon";
+                var label = task.IsMacOnly ? "Mac only" : "auto · soon";
                 var w = Measure(g, label, Theme.Mono9) + 12;
                 Gfx.StrokeRound(g, Color.FromArgb(102, Theme.Muted), new RectangleF(row.Right - 12 - w, row.Y + 17, w, 18), 9);
                 Txt(g, label, Theme.Mono9, Theme.Muted, row.Right - 12 - w + 6, row.Y + 21);
@@ -449,7 +453,7 @@ internal sealed class PeekoView : Control
         var p = task.Params;
         if (state is TaskState.Done d) return TaskDetail.Done(task, d.At);
         if (state is TaskState.Failed) return TaskDetail.Missed(task);
-        if (VerifierType.IsMacOnly(task.Type)) return "only works in the macOS app";
+        if (task.IsMacOnly) return "only works in the macOS app";
 
         if (task.Type == VerifierType.AppLimit && p.Minutes == 0)
             return $"so far so good · until {p.Until ?? "noon"}";
@@ -764,7 +768,7 @@ internal sealed class PeekoView : Control
         Txt(g, $"· {kind.Name}", Theme.Mono10, Color.FromArgb(204, kind.Color), r.X + 16, r.Bottom - 28);
     }
 
-    /// <summary>The "Custom manual task … Add" row, shared by both layouts.</summary>
+    /// <summary>The "Custom manual task … Add" row and the app-time form, shared by both layouts.</summary>
     private float DrawAddRow(Graphics g, float y)
     {
         var add = new RectangleF(12, y, W - 24, 38);
@@ -778,7 +782,113 @@ internal sealed class PeekoView : Control
             if (title is not null) _scheduler.AddCustomManual(title);
             Invalidate();
         });
-        return y + 38;
+        return DrawAppTimeForm(g, y + 38 + 8);
+    }
+
+    /// <summary>
+    /// The Mac's "+ custom app-time task": pick an app, at least / at most, minutes, Add. Two rows
+    /// so it fits the 320 px popover.
+    /// </summary>
+    private float DrawAppTimeForm(Graphics g, float y)
+    {
+        var form = new RectangleF(12, y, W - 24, 76);
+        Gfx.StrokeRound(g, Theme.Outline, form, 10);
+
+        var picked = _pickedApp is { } app ? app.Name : null;
+        var addW = Measure(g, "Add", Theme.Mono11Bold);
+        Txt(g, (picked ?? "Pick an app") + "  ▾", Theme.Body13, picked is null ? Theme.Muted : Theme.Chalk, 24, y + 10,
+            form.Width - addW - 48);
+        Txt(g, "Add", Theme.Mono11Bold, picked is null ? Theme.Muted : Theme.Green, form.Right - 12 - addW, y + 12);
+        AddHit(new RectangleF(form.X, y, form.Width - addW - 24, 38), PickApp);
+        AddHit(new RectangleF(form.Right - addW - 24, y, addW + 24, 38), AddAppTimeTask);
+
+        var ry = y + 38;
+        g.FillRectangle(Gfx.Brush(Theme.Divider), form.X + 12, ry, form.Width - 24, 1);
+        Txt(g, _appLimit ? "at most" : "at least", Theme.Mono11Bold, _appLimit ? Theme.Blush : Theme.Green, 24, ry + 12);
+        AddHit(new RectangleF(form.X, ry, form.Width / 2, 38), () => { _appLimit = !_appLimit; Invalidate(); });
+        StepperRow(g, form, ref ry, "", $"{_appMinutes} min",
+            () => { _appMinutes = Math.Max(5, _appMinutes - 5); Invalidate(); },
+            () => { _appMinutes = Math.Min(480, _appMinutes + 5); Invalidate(); });
+        return y + form.Height;
+    }
+
+    /// <summary>Running apps with a window, then "Choose a program…", like the Mac's app menu.</summary>
+    private void PickApp()
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        foreach (var app in RunningApps())
+            menu.Items.Add(app.Name, null, (_, _) => { _pickedApp = app; Invalidate(); });
+        if (menu.Items.Count > 0) menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Choose a program…", null, (_, _) => BeginInvoke(ChooseProgram));
+        ShowingDialog = true;   // keep the popover open while the menu is up
+        menu.Closed += (_, _) =>
+        {
+            ShowingDialog = false;
+            BeginInvoke(menu.Dispose);
+        };
+        menu.Show(this, PointToClient(Cursor.Position));
+    }
+
+    private void ChooseProgram()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Choose a program",
+            Filter = "Programs|*.exe",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+        };
+        if (Dialog(() => dialog.ShowDialog(this)) != DialogResult.OK) return;
+        var process = Path.GetFileNameWithoutExtension(dialog.FileName);
+        string? name = null;
+        try { name = FileVersionInfo.GetVersionInfo(dialog.FileName).FileDescription; }
+        catch (FileNotFoundException) { }
+        _pickedApp = (process, string.IsNullOrWhiteSpace(name) ? process : name.Trim());
+        Invalidate();
+    }
+
+    private void AddAppTimeTask()
+    {
+        if (_pickedApp is not { } app) return;
+        _scheduler.AddCustom(_appLimit
+            ? TaskDefinition.CustomAppLimit(app.Process, app.Name, _appMinutes)
+            : TaskDefinition.CustomAppTime(app.Process, app.Name, _appMinutes));
+        _pickedApp = null;
+        Invalidate();
+    }
+
+    // Hosts whose name isn't the app: Store apps all run in ApplicationFrameHost, so it would count every one.
+    private static readonly HashSet<string> NotApps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ApplicationFrameHost", "TextInputHost", "ShellExperienceHost", "SearchHost", "StartMenuExperienceHost",
+    };
+
+    /// <summary>Processes with a main window, named by their file description ("Visual Studio Code"), A to Z.</summary>
+    private static List<(string Process, string Name)> RunningApps()
+    {
+        var me = Environment.ProcessId;
+        var apps = new Dictionary<string, (string Process, string Name)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in Process.GetProcesses())
+        {
+            using (p)
+            {
+                try
+                {
+                    if (p.Id == me || p.MainWindowHandle == IntPtr.Zero || NotApps.Contains(p.ProcessName)
+                        || apps.ContainsKey(p.ProcessName))
+                        continue;
+                    var name = p.ProcessName;
+                    try
+                    {
+                        var description = p.MainModule?.FileVersionInfo.FileDescription;
+                        if (!string.IsNullOrWhiteSpace(description)) name = description.Trim();
+                    }
+                    catch (System.ComponentModel.Win32Exception) { }   // an elevated or protected process
+                    apps[p.ProcessName] = (p.ProcessName, name);
+                }
+                catch (InvalidOperationException) { }   // it quit while we looked
+            }
+        }
+        return apps.Values.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
     private Font? _searchFont;
@@ -1031,6 +1141,7 @@ internal sealed class PeekoView : Control
         "book" => "📖", "laptopcomputer" => "💻", "scope" => "🎯", "music.note" => "🎵",
         "paintpalette" => "🎨", "drop" => "💧", "checkmark.circle" => "✅", "github" => "🐙",
         "pencil" => "✏️", "figure.walk" => "🚶", "moon" => "🌙", "sun.max" => "☀️",
+        "timer" => "⏱️", "hourglass" => "⏳",
         _ => "●",
     };
 

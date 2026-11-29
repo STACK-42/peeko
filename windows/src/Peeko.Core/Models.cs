@@ -69,6 +69,42 @@ public sealed class TaskDefinition
 
     public bool IsAutomatic => Type != VerifierType.Manual;
 
+    public bool IsCustom => Id.StartsWith(CustomIdPrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Only the macOS app can check this one: a Mac-only type, or an app-time task that names its
+    /// apps by macOS bundle ID alone. An empty app list means "any app", so without this a Mac task
+    /// like "60 min in Xcode" would count every app on Windows.
+    /// </summary>
+    public bool IsMacOnly =>
+        VerifierType.IsMacOnly(Type)
+        || (Type is VerifierType.AppTime or VerifierType.AppLimit && Params.ProcessNames is not { Count: > 0 } && NamesMacApps);
+
+    private bool NamesMacApps =>
+        Params.Extra is { } extra && extra.TryGetValue("bundleIDs", out var ids)
+        && ids.ValueKind == JsonValueKind.Array && ids.GetArrayLength() > 0;
+
+    // The same shapes as the macOS TaskDefinition.custom* factories: "custom-" plus a lowercase UUID,
+    // the same titles, icons and idle cutoff, with processNames where the Mac has bundleIDs.
+    public static TaskDefinition CustomManual(string title) => new()
+    {
+        Id = NewCustomId(), Title = title.Trim(), Type = VerifierType.Manual, Icon = "checkmark.circle",
+    };
+
+    public static TaskDefinition CustomAppTime(string processName, string appName, int minutes) => new()
+    {
+        Id = NewCustomId(), Title = $"{minutes} min in {appName}", Type = VerifierType.AppTime, Icon = "timer",
+        Params = new TaskParams { ProcessNames = new() { processName }, Minutes = minutes, IdleCutoffSeconds = 120 },
+    };
+
+    public static TaskDefinition CustomAppLimit(string processName, string appName, int minutes) => new()
+    {
+        Id = NewCustomId(), Title = $"Under {minutes} min in {appName}", Type = VerifierType.AppLimit, Icon = "hourglass",
+        Params = new TaskParams { ProcessNames = new() { processName }, Minutes = minutes, IdleCutoffSeconds = 120 },
+    };
+
+    private static string NewCustomId() => CustomIdPrefix + Guid.NewGuid().ToString("D").ToLowerInvariant();
+
     /// <summary>Only ask the OS for the window title when a task filters on it.</summary>
     public bool NeedsWindowTitle =>
         Type is VerifierType.AppTime or VerifierType.AppLimit && Params.TitleContains is { Count: > 0 };
@@ -78,6 +114,25 @@ public sealed class Catalog
 {
     public int SchemaVersion { get; set; } = 1;
     public List<TaskDefinition> Presets { get; set; } = new();
+
+    /// <summary>
+    /// A preset switched on in the macOS app carries only bundleIDs. Give it this catalog's
+    /// processNames too (the bundleIDs stay), so the same tasks.json works on both. Returns true if
+    /// anything changed.
+    /// </summary>
+    public static bool AdoptProcessNames(IEnumerable<TaskDefinition> tasks, IEnumerable<TaskDefinition> presets)
+    {
+        var byId = presets.Where(p => p.Params.ProcessNames is { Count: > 0 }).ToDictionary(p => p.Id);
+        var changed = false;
+        foreach (var task in tasks)
+        {
+            if (task.Type is not (VerifierType.AppTime or VerifierType.AppLimit)) continue;
+            if (task.Params.ProcessNames is { Count: > 0 } || !byId.TryGetValue(task.Id, out var preset)) continue;
+            task.Params.ProcessNames = preset.Params.ProcessNames!.ToList();
+            changed = true;
+        }
+        return changed;
+    }
 }
 
 public sealed class TaskList

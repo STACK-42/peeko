@@ -90,15 +90,11 @@ public sealed class Scheduler : IDisposable
         if (on) _ = Task.Run(() => RefreshAsync(DateTimeOffset.Now));
     }
 
-    public TaskDefinition AddCustomManual(string title)
+    public TaskDefinition AddCustomManual(string title) => AddCustom(TaskDefinition.CustomManual(title));
+
+    /// <summary>Adds one of your own tasks (TaskDefinition.Custom*), saves, and checks it right away.</summary>
+    public TaskDefinition AddCustom(TaskDefinition task)
     {
-        var task = new TaskDefinition
-        {
-            Id = TaskDefinition.CustomIdPrefix + Guid.NewGuid().ToString("N")[..8],
-            Title = title.Trim(),
-            Type = VerifierType.Manual,
-            Icon = "checkmark.circle",
-        };
         lock (_gate)
         {
             _tasks.Add(task);

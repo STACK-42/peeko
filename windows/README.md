@@ -43,9 +43,15 @@ Shaped like the macOS app, and drawn by hand to match it:
   with search (Ctrl+F) and category chips; History shows 20 weeks. Closing it keeps Peeko in the tray.
 - **Right-click the tray face** for a quick menu.
 
-- **Explore:** 23 presets grouped by how Peeko checks them, each group with its own color. Switching one on asks for what it needs (a
+- **Explore:** 24 presets grouped by how Peeko checks them, each group with its own color. Switching one on asks for what it needs (a
   folder, a username, a feed link); a username or handle that can't be right is turned away at
-  once instead of waiting forever. Your own manual tasks go at the bottom.
+  once instead of waiting forever. At the bottom you can add your own: a manual task, or an
+  app-time task like the Mac's (pick a running app or choose a program, *at least* / *at most*,
+  minutes). They're saved in the same shape as the Mac's custom tasks, with `processNames` where
+  the Mac has `bundleIDs`.
+- **Tasks from a Mac:** a preset switched on in the Mac app picks up this catalog's `processNames`
+  on load (its `bundleIDs` stay), so it ticks here too. A custom Mac app-time task names its app
+  by bundle ID only, so it shows "Mac only" instead of counting every app.
 - **Settings:** GitHub username and an optional token, balloons, evening reminder (time), break
   reminders (interval), launch at login, open the data folder, export everything as JSON, and
   *Check now* for updates.

@@ -17,11 +17,11 @@ public static class Verifiers
     /// <summary>Whether this build has a verifier for the task, without building one.</summary>
     public static bool IsVerifiable(TaskDefinition t) => t.Type switch
     {
-        VerifierType.Manual or VerifierType.AppTime or VerifierType.FolderActivity
-            or VerifierType.GitCommits or VerifierType.FolderTidy => true,
+        VerifierType.Manual or VerifierType.FolderActivity or VerifierType.GitCommits or VerifierType.FolderTidy => true,
+        VerifierType.AppTime => !t.IsMacOnly,
         VerifierType.RemoteCheck => RemoteSources.Contains(t.Params.Source ?? ""),
         VerifierType.Activity => ActivityWindow.Rules.Contains(t.Params.Rule ?? ""),
-        VerifierType.AppLimit => t.Params.Minutes is not null,
+        VerifierType.AppLimit => t.Params.Minutes is not null && !t.IsMacOnly,
         _ => false,
     };
 
