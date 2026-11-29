@@ -38,7 +38,7 @@ Early days. What works right now on the Mac (Windows has all of it except the Ti
 - starts when you log in, so it's always there (you can turn that off in Settings)
 - everything saved locally, with a fresh list each morning
 
-Peeko updates itself: it looks for a new version once a day, and **Settings → Check now** looks right away. That starts with v0.3.0; on v0.2.0 or older, install the new version once by hand.
+Peeko updates itself: it looks for a new version once a day, and **Settings → Check now** looks right away. That starts with v0.3.0; on v0.2.0 or older, install the new version once by hand. On Windows, Peeko tells you when a new version is out and opens the download page, but you install it yourself for now.
 
 ## Install
 
@@ -66,7 +66,7 @@ To uninstall, quit Peeko, then delete `/Applications/Peeko.app`. If you want you
 
 [Download Peeko for Windows](https://github.com/STACK-42/peeko/releases/download/windows-v1/Peeko-Windows-v1.zip) (v1, Windows 10 or 11, 64-bit), unzip it somewhere you'll keep it, and open `Peeko.exe`. Peeko isn't signed yet, so Windows may show "Windows protected your PC" the first time: click **More info**, then **Run anyway**. You only have to do that once.
 
-Look for the Peeko face in the tray (it may be tucked under the `^` arrow). Left-click it to open Peeko, or right-click for a quick menu. To have it start with Windows, turn on launch at login in Settings.
+Look for the Peeko face in the tray (it may be tucked under the `^` arrow). Left-click it to open Peeko, or right-click for a quick menu. It starts with Windows from then on; you can turn that off in Settings.
 
 
 ## How to use it
@@ -87,7 +87,7 @@ On Windows, closing the window keeps Peeko in the tray. Right-click the tray fac
 
 There are no accounts, servers, or analytics. Your tasks and history are plain JSON files in `~/Library/Application Support/Peeko/` on a Mac and `%APPDATA%\Peeko` on Windows, so you can read them, back them up, or delete them whenever you like.
 
-If you turn on the GitHub task, Peeko asks GitHub's public API for your public activity every 10 minutes, using the username you gave it. That's the only network request it makes. Private repos only count if you add a GitHub token in Settings (on a Mac). Peeko keeps it in your Keychain and sends it only to GitHub.
+If you turn on the GitHub task, Peeko asks GitHub's public API for your public activity every 10 minutes, using the username you gave it. That's the only network request it makes. Private repos only count if you add a GitHub token in Settings. Peeko keeps it in your Keychain (Credential Manager on Windows) and sends it only to GitHub. Once a day it also asks GitHub whether there's a new version of Peeko.
 
 ## How it decides you did something
 
