@@ -192,6 +192,12 @@ internal sealed class TrayContext : ApplicationContext
         var list = _store.LoadTaskList();
         if (list.Tasks.Count > 0)
         {
+            // Not a first launch: someone already using Peeko skips the welcome screen.
+            if (!_settings.HasCompletedOnboarding)
+            {
+                _settings.HasCompletedOnboarding = true;
+                try { _store.Save(_settings); } catch (IOException) { }
+            }
             // Presets switched on in the Mac app get this catalog's processNames, so they tick here too.
             if (Catalog.AdoptProcessNames(list.Tasks, LoadPresets())) _store.Save(list);
             return list.Tasks;

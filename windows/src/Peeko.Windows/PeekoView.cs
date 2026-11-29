@@ -60,6 +60,8 @@ internal sealed class PeekoView : Control
     private (string Process, string Name)? _pickedApp;
     private int _appMinutes = 30;
     private bool _appLimit;
+    private int _onboardingStep;
+    private bool Onboarding => !_settings.HasCompletedOnboarding;
 
     /// <summary>True while a dialog this view opened is up, so the popover doesn't hide underneath it.</summary>
     public bool ShowingDialog { get; private set; }
@@ -203,7 +205,7 @@ internal sealed class PeekoView : Control
             _originX = 0;
             _originY = _content.Y + 10 - _scroll;
             DrawHeader(g, tasks, states, streak);
-            DrawTabs(g);
+            if (!Onboarding) DrawTabs(g);
         }
         else
         {
@@ -218,19 +220,19 @@ internal sealed class PeekoView : Control
             _content = new RectangleF(detailX, 0, Math.Max(width - detailX, 0), height);
             _originX = columnX - 12;
             _originY = 48 - _scroll;
-            titleH = 72;
+            titleH = Onboarding ? 0 : 72;
         }
 
         var saved = g.Save();
         g.IntersectClip(_content);
         g.TranslateTransform(_originX, _originY);
-        if (_mode == ViewMode.Window)
+        if (_mode == ViewMode.Window && !Onboarding)
         {
             DrawPageTitle(g, tasks, states);
             g.TranslateTransform(0, titleH);
             _originY += titleH;
         }
-        var end = _tab switch
+        var end = Onboarding ? DrawOnboarding(g) : _tab switch
         {
             Tab.Today => DrawToday(g, tasks, states),
             Tab.Explore => _mode == ViewMode.Window ? DrawExploreGrid(g) : DrawCatalog(g),
@@ -267,7 +269,7 @@ internal sealed class PeekoView : Control
 
         var y = 96f;
         var index = 0;
-        foreach (var tab in Enum.GetValues<Tab>())
+        foreach (var tab in Onboarding ? Array.Empty<Tab>() : Enum.GetValues<Tab>())
         {
             index++;
             var selected = tab == _tab;
@@ -625,6 +627,116 @@ internal sealed class PeekoView : Control
         _store.Save(_settings);
         _scheduler.GithubUsername = name;
         _ = Task.Run(() => _scheduler.RefreshAsync(DateTimeOffset.Now));
+    }
+
+    // ── first launch (OnboardingView on macOS)
+
+    /// <summary>
+    /// First launch only, like the Mac: who Peeko is, may it send balloons, and an optional GitHub
+    /// username. The tabs stay hidden until it's done.
+    /// </summary>
+    private float DrawOnboarding(Graphics g)
+    {
+        var x = 20f;
+        var w = W - 40;
+        var y = _mode == ViewMode.Window ? 40f : 12f;
+
+        float Body(string text, Font font, Color color, float top, int lines = 8) =>
+            top + TxtWrap(g, text, font, color, x, top, w, lines) + 12;
+
+        switch (_onboardingStep)
+        {
+            case 0:
+                Txt(g, "Hi, I'm Peeko.", Theme.Display26, Theme.Chalk, x, y);
+                y = Body("I hang out down in the tray and keep an eye on your daily list. When I see you've done "
+                         + "something, like time in VS Code or a push to GitHub, I tick it off for you. The rest you tap yourself.",
+                    Theme.Body13, Color.FromArgb(217, Theme.Chalk), y + 44);
+                y = Body("Everything stays on this PC. No account, no tracking.", Theme.Mono11, Theme.Muted, y, 3);
+                y = Pill(g, "Sounds good", x, y + 4, () => { _onboardingStep = 1; Invalidate(); }).Bottom;
+                break;
+            case 1:
+                Txt(g, "Can I ping you?", Theme.Display26, Theme.Chalk, x, y);
+                y = Body("I'll send a note when I tick something off for you, a nudge to stand up and walk after an hour "
+                         + "at the screen, and one in the evening if something's left. You can turn any of these off in Settings.",
+                    Theme.Body13, Color.FromArgb(217, Theme.Chalk), y + 44);
+                var allow = Pill(g, "Allow notifications", x, y + 4, () => AnswerNotifications(true));
+                Skip(g, "Not now", allow.Right + 16, allow.Y + 9, () => AnswerNotifications(false));
+                y = allow.Bottom;
+                break;
+            default:
+                Txt(g, "On GitHub?", Theme.Display26, Theme.Chalk, x, y);
+                y = Body("Give me your username and I'll check for a public push each day. You can skip this and add it "
+                         + "later in Settings.", Theme.Body13, Color.FromArgb(217, Theme.Chalk), y + 44);
+                var add = Pill(g, "Add my username", x, y + 4, AskOnboardingUsername);
+                Skip(g, "Skip", add.Right + 16, add.Y + 9, FinishOnboarding);
+                y = add.Bottom;
+                break;
+        }
+
+        // the three dots, the current one stretched into a pill
+        y += 28;
+        var dx = x;
+        for (var i = 0; i < 3; i++)
+        {
+            var current = i == _onboardingStep;
+            var dot = new RectangleF(dx, y, current ? 16 : 6, 6);
+            Gfx.FillRound(g, current ? Theme.Green : Color.FromArgb(89, Theme.Muted), dot, 3);
+            dx += dot.Width + 6;
+        }
+        return y + 6;
+    }
+
+    private RectangleF Pill(Graphics g, string text, float x, float y, Action click)
+    {
+        var r = new RectangleF(x, y, Measure(g, text, Theme.Title13) + 32, 32);
+        Gfx.FillRound(g, IsHover(r) ? ControlPaint.Light(Theme.Green, 0.15f) : Theme.Green, r, 16);
+        Txt(g, text, Theme.Title13, Theme.Night, r.X + 16, r.Y + 8);
+        AddHit(r, click);
+        return r;
+    }
+
+    private void Skip(Graphics g, string text, float x, float y, Action click)
+    {
+        var w = Measure(g, text, Theme.Mono12);
+        Txt(g, text, Theme.Mono12, Theme.Muted, x, y);
+        AddHit(new RectangleF(x - 6, y - 8, w + 12, 32), click);
+    }
+
+    /// <summary>
+    /// Windows needs no permission for balloons, so "Not now" switches Peeko's own balloons off
+    /// instead (the done note, break and evening reminders); each is back on in Settings.
+    /// </summary>
+    private void AnswerNotifications(bool allow)
+    {
+        _settings.NotificationsEnabled = allow;
+        _settings.BreakRemindersEnabled = allow;
+        _settings.EveningNudgeEnabled = allow;
+        _store.Save(_settings);
+        _onboardingStep = 2;
+        Invalidate();
+    }
+
+    private void AskOnboardingUsername()
+    {
+        var name = Ask("Your GitHub username", "I'll check for a public push each day.", okText: "Done");
+        if (name is null) return;
+        name = name.Trim().TrimStart('@');
+        if (!GitHubEventsClient.IsValidUsername(name))
+        {
+            Say("That doesn't look like a GitHub username.");
+            return;
+        }
+        SetGithubUsername(name);
+        FinishOnboarding();
+    }
+
+    private void FinishOnboarding()
+    {
+        _settings.HasCompletedOnboarding = true;
+        _store.Save(_settings);
+        _onboardingStep = 0;
+        _tab = Tab.Today;
+        Invalidate();
     }
 
     // ── window Explore: search, category chips and a card grid (CatalogGridView on macOS)
