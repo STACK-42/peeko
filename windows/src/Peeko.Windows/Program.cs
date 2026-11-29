@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Win32;
 using Peeko.Core;
 
@@ -81,6 +82,10 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ReminderEngine _reminders = new();
     private Mood? _shownMood;
     private readonly EventWaitHandle _showSignal;
+    private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60_000 };
+    private readonly UpdateChecker _updates = new(new HttpClientAdapter());
+    // The release the last balloon was about; null for other balloons, so clicking those does nothing.
+    private WindowsRelease? _balloonRelease;
 
     public TrayContext(string showEventName)
     {
@@ -89,6 +94,8 @@ internal sealed class TrayContext : ApplicationContext
         var idle = new Win32IdleTime();
         _settings = _store.LoadSettings();
         _scheduler = new Scheduler(_store, front, idle, DateTimeOffset.Now) { GithubUsername = _settings.GithubUsername };
+        // The token stays in Credential Manager and the GitHub client; settings.json never sees it.
+        _scheduler.SetGitHubToken(CredentialStore.Read(CredentialStore.GitHubToken));
         _scheduler.SetTasks(LoadTasks());
         _scheduler.Ticked += OnTicked;
         _scheduler.AutoCompleted += task => _ui.BeginInvoke(() => Notify(task));
@@ -134,6 +141,18 @@ internal sealed class TrayContext : ApplicationContext
         UpdateIcon();
 
         _scheduler.Start();
+        Prefs.TurnOnLaunchAtLoginOnce();
+        // Look for a new release a minute after launch, then once a day.
+        _updateTimer.Tick += (_, _) =>
+        {
+            _updateTimer.Interval = (int)UpdateChecker.Interval.TotalMilliseconds;
+            _ = CheckForUpdateAsync();
+        };
+        _updateTimer.Start();
+        _tray.BalloonTipClicked += (_, _) =>
+        {
+            if (_balloonRelease is { } release) OpenPage(release.Url);
+        };
         // First launch opens the window so Peeko is easy to find; after that it lives in the tray.
         _window.Bring();
     }
@@ -180,6 +199,28 @@ internal sealed class TrayContext : ApplicationContext
         return starter;
     }
 
+    /// <summary>
+    /// A gentle reminder, like Sparkle's on the Mac: one balloon per new release. Windows builds
+    /// aren't signed yet, so it opens the release page instead of installing anything itself.
+    /// </summary>
+    private async Task CheckForUpdateAsync()
+    {
+        var (latest, _) = await _updates.LatestAsync();
+        if (!UpdateChecker.ShouldAnnounce(latest, Prefs.CurrentRelease, Prefs.AnnouncedRelease)) return;
+        Prefs.AnnouncedRelease = latest!.Number;
+        _ui.BeginInvoke(() =>
+        {
+            _balloonRelease = latest;
+            _tray.ShowBalloonTip(10000, $"Peeko v{latest.Number} is out", "Click to get it from GitHub.", ToolTipIcon.None);
+        });
+    }
+
+    private static void OpenPage(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+    }
+
     /// <summary>Evening nudge and break reminders. Runs on the scheduler's thread, shows on the UI thread.</summary>
     private void OnTicked(ActivitySample sample)
     {
@@ -191,7 +232,11 @@ internal sealed class TrayContext : ApplicationContext
             try { _store.Save(_settings); } catch (IOException) { }
         }
         foreach (var notice in notices)
-            _ui.BeginInvoke(() => _tray.ShowBalloonTip(8000, notice.Title, notice.Body, ToolTipIcon.None));
+            _ui.BeginInvoke(() =>
+            {
+                _balloonRelease = null;
+                _tray.ShowBalloonTip(8000, notice.Title, notice.Body, ToolTipIcon.None);
+            });
     }
 
     private void BuildMenu()
@@ -242,11 +287,13 @@ internal sealed class TrayContext : ApplicationContext
         var now = DateTimeOffset.Now;
         var tasks = _scheduler.Tasks;
         var done = tasks.Count(t => _scheduler.StatusOf(t, now).IsDone);
+        _balloonRelease = null;
         _tray.ShowBalloonTip(5000, "Peeko saw that!", $"{task.Title} ✓  ·  {done} of {tasks.Count} done today", ToolTipIcon.None);
     }
 
     protected override void ExitThreadCore()
     {
+        _updateTimer.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
         _window.AllowClose();

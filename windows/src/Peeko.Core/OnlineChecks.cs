@@ -87,7 +87,8 @@ public sealed record GitHubEvent(string Type, DateTimeOffset CreatedAt);
 /// <summary>
 /// A user's public events at most once per poll interval, reusing the ETag so unchanged replies are
 /// body-less 304s. Unauthenticated 304s still count against GitHub's 60/hour limit; a 10-minute
-/// poll keeps us at 6/hour.
+/// poll keeps us at 6/hour. With a token for that user's own account, it asks for all their events
+/// instead, so pushes to private repos count too.
 /// </summary>
 public sealed class GitHubEventsClient
 {
@@ -105,9 +106,24 @@ public sealed class GitHubEventsClient
     private readonly Dictionary<string, Entry> _entries = new();
     private readonly Dictionary<string, string?> _problems = new();
     private readonly object _gate = new();
+    private string? _token;
     public int RequestCount { get; private set; }
 
     public GitHubEventsClient(IHttp http) => _http = http;
+
+    /// <summary>Blank clears it. A change drops cached replies, since the endpoint and ETags differ.</summary>
+    public void SetToken(string? token)
+    {
+        var trimmed = token?.Trim() ?? "";
+        var next = trimmed.Length == 0 ? null : trimmed;
+        lock (_gate)
+        {
+            if (next == _token) return;
+            _token = next;
+            _entries.Clear();
+            _problems.Clear();
+        }
+    }
 
     public static bool IsValidUsername(string name) => UserName.IsMatch(name);
 
@@ -117,6 +133,7 @@ public sealed class GitHubEventsClient
         var key = username.ToLowerInvariant();
         Entry entry;
         string? etag;
+        string? token;
         lock (_gate)
         {
             if (!_entries.TryGetValue(key, out entry!)) _entries[key] = entry = new Entry();
@@ -125,6 +142,7 @@ public sealed class GitHubEventsClient
             entry.FetchedAt = now;
             RequestCount++;
             etag = entry.ETag;
+            token = _token;
         }
 
         var headers = new Dictionary<string, string>
@@ -133,8 +151,11 @@ public sealed class GitHubEventsClient
             ["Accept"] = "application/vnd.github+json",
             ["X-GitHub-Api-Version"] = "2022-11-28",
         };
+        if (token is not null) headers["Authorization"] = $"Bearer {token}";
         if (etag is not null) headers["If-None-Match"] = etag;
-        var request = new HttpRequest($"https://api.github.com/users/{username}/events/public?per_page=100", Headers: headers);
+        // Authenticated as that user, /events also lists their private events; /events/public never does.
+        var path = token is null ? "events/public" : "events";
+        var request = new HttpRequest($"https://api.github.com/users/{username}/{path}?per_page=100", Headers: headers);
 
         try
         {
@@ -174,6 +195,7 @@ public sealed class GitHubEventsClient
     public static string? ProblemForStatus(int status) => status switch
     {
         200 or 304 => null,
+        401 => "GitHub didn't accept your token",
         404 => "GitHub doesn't know that username",
         403 or 429 => "GitHub's rate limit · trying again soon",
         _ => $"GitHub answered {status} · trying again soon",

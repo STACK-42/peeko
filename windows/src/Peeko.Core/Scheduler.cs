@@ -130,6 +130,9 @@ public sealed class Scheduler : IDisposable
         Activity = Today.Activity?.Select(s => new ActivitySpan { Start = s.Start, End = s.End }).ToList(),
     };
 
+    /// <summary>A GitHub token for the configured user, so private pushes count. null or blank removes it.</summary>
+    public void SetGitHubToken(string? token) => _github.SetToken(token);
+
     /// <summary>What went wrong with an online check's last request, in words for the UI.</summary>
     public string? OnlineProblem(TaskDefinition task)
     {
