@@ -4,7 +4,7 @@ An early port. It sits beside the macOS app and shares its data contract: the sa
 `tasks.json` / `days/*.json` shapes, `schemaVersion` rules and verifier semantics. Nothing here
 touches `Sources/` or the macOS build.
 
-The current release is **v1** (`dist/Peeko-Windows-v1.zip`, GitHub release tag `windows-v1`; the footer says "v1.0.0 · build 13"; the code on `main` is build 15).
+The current release is **v1** (`dist/Peeko-Windows-v1.zip`, GitHub release tag `windows-v1`; the footer says "v1.0.0 · build 13"; the code on `main` is build 16).
 Give the next one a new number and a new zip name, so an old exe is never mistaken for it. To release, push a `windows-vN` tag: `.github/workflows/release-windows.yml` runs the checks, builds the zip on GitHub's Windows runners, and publishes it as a prerelease.
 
 | Path | What |
@@ -58,6 +58,8 @@ Shaped like the macOS app, and drawn by hand to match it:
 - **Launch at login is on by default**, like the Mac: the first launch adds the `HKCU\…\Run` key
   once and records that in `HKCU\Software\Peeko`, so switching it off sticks. A launch from a
   temporary folder (an exe opened straight from the zip) skips it and the next launch tries again.
+  The toggle is on only when the Run value starts *this* exe; if it points at a copy that moved or was
+  deleted (say, a newer build unzipped into another folder), the released exe points it at itself on start.
 - **GitHub token:** optional, so private pushes count. It lives in Windows Credential Manager
   (target `Peeko/github-token`), never in `settings.json`; with one, Peeko asks `/users/{name}/events`
   with `Authorization: Bearer` instead of `/events/public`, and a 401 shows "GitHub didn't accept your token".

@@ -16,13 +16,10 @@ internal static class Prefs
     private const string LaunchAtLoginDefaultApplied = "LaunchAtLoginDefaultApplied";
     private const string AnnouncedReleaseName = "AnnouncedRelease";
 
+    /// <summary>On only when the Run value starts this exe, not a copy that was moved or deleted (issue #6).</summary>
     public static bool LaunchAtLogin
     {
-        get
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-            return key?.GetValue("Peeko") is string;
-        }
+        get => LaunchAtLoginDefault.PointsAt(RunValue, Environment.ProcessPath);
         set
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
@@ -30,6 +27,30 @@ internal static class Prefs
             if (value) key.SetValue("Peeko", $"\"{Environment.ProcessPath}\"");
             else key.DeleteValue("Peeko", throwOnMissingValue: false);
         }
+    }
+
+    private static string? RunValue
+    {
+        get
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            return key?.GetValue("Peeko") as string;
+        }
+    }
+
+    /// <summary>
+    /// Launch at login was on for another copy of Peeko (a newer build unzipped elsewhere, the old
+    /// folder moved or deleted): point it at this one, so the next sign-in starts an exe that exists.
+    /// Only the released exe does this, so running a dev build never takes it over.
+    /// </summary>
+    public static void RepairLaunchAtLogin()
+    {
+        try
+        {
+            if (SelfUpdate.Possible && LaunchAtLoginDefault.ShouldRepair(RunValue, Environment.ProcessPath, Path.GetTempPath()))
+                LaunchAtLogin = true;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
     }
 
     /// <summary>

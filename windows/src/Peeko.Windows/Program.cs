@@ -144,6 +144,7 @@ internal sealed class TrayContext : ApplicationContext
         UpdateIcon();
 
         _scheduler.Start();
+        Prefs.RepairLaunchAtLogin();
         Prefs.TurnOnLaunchAtLoginOnce();
         // Look for a new release a minute after launch, then once a day.
         _updateTimer.Tick += (_, _) =>

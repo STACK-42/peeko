@@ -551,6 +551,23 @@ DayRecord Spans(params (DateTimeOffset s, DateTimeOffset e)[] spans)
         Check("login default: waits while running from a zip in %TEMP%",
             !LaunchAtLoginDefault.ShouldApply(false, Path.Combine(temp, "Temp1_Peeko.zip", "Peeko.exe"), temp));
         Check("login default: no exe path, no change", !LaunchAtLoginDefault.ShouldApply(false, null, temp));
+
+        // issue #6: the Run value points at a copy that moved or was deleted
+        var folderA = Path.Combine(Path.GetTempPath(), "..", "apps", "A", "Peeko.exe");
+        var folderB = Path.Combine(Path.GetTempPath(), "..", "apps", "B", "Peeko.exe");
+        Check("login path: quoted, unquoted, with arguments",
+            LaunchAtLoginDefault.PathIn($"\"{folderA}\"") == folderA && LaunchAtLoginDefault.PathIn(folderA) == folderA
+            && LaunchAtLoginDefault.PathIn($"\"{folderA}\" --hidden") == folderA && LaunchAtLoginDefault.PathIn("  ") is null);
+        Check("login path: on for this exe reads as on (any letter case)",
+            LaunchAtLoginDefault.PointsAt($"\"{folderA}\"", folderA) && LaunchAtLoginDefault.PointsAt($"\"{folderA.ToUpperInvariant()}\"", folderA));
+        Check("issue #6: a value for another copy reads as off, not on",
+            !LaunchAtLoginDefault.PointsAt($"\"{folderA}\"", folderB) && !LaunchAtLoginDefault.PointsAt(null, folderB));
+        Check("issue #6: the build in folder B takes the value over",
+            LaunchAtLoginDefault.ShouldRepair($"\"{folderA}\"", folderB, temp));
+        Check("issue #6: nothing to repair when it's off or already ours",
+            !LaunchAtLoginDefault.ShouldRepair(null, folderB, temp) && !LaunchAtLoginDefault.ShouldRepair($"\"{folderB}\"", folderB, temp));
+        Check("issue #6: never repaired to an exe running from %TEMP%",
+            !LaunchAtLoginDefault.ShouldRepair($"\"{folderA}\"", Path.Combine(temp, "Temp1_Peeko.zip", "Peeko.exe"), temp));
     }
 
     // Duolingo, LeetCode, Codeforces, feeds
