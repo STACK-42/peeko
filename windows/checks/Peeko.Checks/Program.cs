@@ -463,6 +463,85 @@ DayRecord Spans(params (DateTimeOffset s, DateTimeOffset e)[] spans)
         Check("updates: offline -> a problem, not a crash", (await new UpdateChecker(h).LatestAsync()).Problem!.StartsWith("can't reach GitHub"));
     }
 
+    // installing updates: signed with the Mac's Sparkle key, checked before anything is written
+    {
+        var seed = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        var testKey = UpdateSignature.PublicKeyFor(seed);
+        byte[] Zip(params (string Entry, byte[] Content)[] entries)
+        {
+            using var ms = new MemoryStream();
+            using (var archive = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, true))
+                foreach (var (entry, content) in entries)
+                    using (var s = archive.CreateEntry(entry).Open()) s.Write(content);
+            return ms.ToArray();
+        }
+        var exeBytes = System.Text.Encoding.UTF8.GetBytes("MZ new peeko");
+        var catalogBytes = System.Text.Encoding.UTF8.GetBytes("{\"presets\":[\"new\"]}");
+        var zip = Zip(("Peeko.exe", exeBytes), ("catalog.windows.json", catalogBytes));
+        var sig = UpdateSignature.Sign(zip, seed);
+        Check("signature: a good one verifies", UpdateSignature.IsValid(zip, sig, testKey));
+        var tampered = (byte[])zip.Clone();
+        tampered[^1] ^= 0xFF;
+        Check("signature: a changed byte fails", !UpdateSignature.IsValid(tampered, sig, testKey));
+        Check("signature: someone else's key fails", !UpdateSignature.IsValid(zip, sig));
+        Check("signature: junk fails without throwing", !UpdateSignature.IsValid(zip, "not base64!", testKey) && !UpdateSignature.IsValid(zip, "", testKey));
+
+        // the same public key as the Mac's SUPublicEDKey
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Resources", "Info.plist"))) root = root.Parent;
+        var plist = root is null ? "" : File.ReadAllText(Path.Combine(root.FullName, "Resources", "Info.plist"));
+        var macKey = System.Text.RegularExpressions.Regex.Match(plist, @"<key>SUPublicEDKey</key>\s*<string>([^<]+)</string>").Groups[1].Value;
+        Check("signature: Windows trusts the same key as the Mac's Sparkle", macKey == UpdateSignature.PublicKey);
+
+        var releases = """
+            [{"tag_name":"windows-v2","draft":false,"html_url":"https://x/w2","assets":[
+              {"name":"Peeko-Windows-v2.zip","browser_download_url":"https://x/zip"},
+              {"name":"Peeko-Windows-v2.zip.sha256","browser_download_url":"https://x/sha"},
+              {"name":"Peeko-Windows-v2.zip.sig","browser_download_url":"https://x/sig"}]},
+             {"tag_name":"windows-v1","draft":false,"html_url":"https://x/w1","assets":[
+              {"name":"Peeko-Windows-v1.zip","browser_download_url":"https://x/zip1"}]}]
+            """;
+        var latest = UpdateChecker.Newest(System.Text.Encoding.UTF8.GetBytes(releases))!;
+        Check("release assets: the zip and its signature", latest.ZipUrl == "https://x/zip" && latest.SignatureUrl == "https://x/sig" && latest.CanInstall);
+        Check("release assets: an unsigned release can't install itself", !new WindowsRelease(1, "u", "z", null).CanInstall);
+
+        var files = new Dictionary<string, byte[]> { ["https://x/zip"] = zip, ["https://x/sig"] = System.Text.Encoding.ASCII.GetBytes(sig + "\n") };
+        Task<byte[]> Get(string url) => Task.FromResult(files[url]);
+        var (got, problem) = await UpdatePackage.FetchAsync(latest, Get, testKey);
+        Check("fetch: a signed zip gives Peeko.exe and the catalog beside it",
+            problem is null && got!["Peeko.exe"].SequenceEqual(exeBytes) && got["catalog.windows.json"].SequenceEqual(catalogBytes));
+        files["https://x/zip"] = tampered;
+        (got, problem) = await UpdatePackage.FetchAsync(latest, Get, testKey);
+        Check("fetch: a tampered zip is refused", got is null && problem!.Contains("isn't signed by Peeko"));
+        Check("fetch: files in folders or with .. are refused", UpdatePackage.FilesIn(Zip(("../Peeko.exe", exeBytes))) is null
+            && UpdatePackage.FilesIn(Zip(("sub/Peeko.exe", exeBytes))) is null);
+        files["https://x/zip"] = Zip(("readme.txt", exeBytes));
+        files["https://x/sig"] = System.Text.Encoding.ASCII.GetBytes(UpdateSignature.Sign(files["https://x/zip"], seed));
+        Check("fetch: a signed zip without Peeko.exe is refused", (await UpdatePackage.FetchAsync(latest, Get, testKey)).Problem!.Contains("no Peeko.exe"));
+        Check("fetch: offline -> a problem, not a crash",
+            (await UpdatePackage.FetchAsync(latest, _ => throw new HttpRequestException("offline"), testKey)).Problem!.StartsWith("couldn't download"));
+
+        var swapDir = Path.Combine(Path.GetTempPath(), "peeko-swap-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(swapDir);
+        try
+        {
+            var current = Path.Combine(swapDir, "Peeko.exe");
+            File.WriteAllText(current, "old");
+            File.WriteAllText(Path.Combine(swapDir, "catalog.windows.json"), "old catalog");
+            UpdatePackage.Install(current, new Dictionary<string, byte[]> { ["Peeko.exe"] = exeBytes, ["catalog.windows.json"] = catalogBytes });
+            Check("install: the new exe takes the old one's place", File.ReadAllBytes(current).SequenceEqual(exeBytes));
+            Check("install: the catalog beside it is replaced too",
+                File.ReadAllBytes(Path.Combine(swapDir, "catalog.windows.json")).SequenceEqual(catalogBytes));
+            Check("install: the old exe waits as Peeko.exe.old, nothing staged is left",
+                File.ReadAllText(current + ".old") == "old" && !Directory.Exists(Path.Combine(swapDir, UpdatePackage.StagingFolder)));
+            File.WriteAllText(Path.Combine(swapDir, "notes.txt.new"), "someone else's");
+            UpdatePackage.CleanUp(current);
+            Check("install: cleaned up on the next start", !File.Exists(current + ".old"));
+            Check("install: cleanup never touches other files in the folder", File.Exists(Path.Combine(swapDir, "notes.txt.new")));
+        }
+        finally { try { Directory.Delete(swapDir, true); } catch { } }
+    }
+
     // launch at login: on once by default, never from a temporary folder
     {
         var temp = Path.GetTempPath();

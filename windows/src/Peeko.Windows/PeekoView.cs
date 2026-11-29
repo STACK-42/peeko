@@ -28,7 +28,7 @@ internal sealed class PeekoView : Control
     public const float PopTotalH = HeaderH + TabsH + PopContentH + FooterH;
     private const float SidebarW = 230;
     private const string Version = "1.0.0";
-    private const string Build = "build 14";
+    private const string Build = "build 15";
 
     private readonly ViewMode _mode;
     private readonly Scheduler _scheduler;
@@ -56,6 +56,7 @@ internal sealed class PeekoView : Control
     private TaskCategory? _category;
     private bool _hasGitHubToken = CredentialStore.Read(CredentialStore.GitHubToken) is not null;
     private bool _checkingUpdates;
+    private bool _installingUpdate;
     // "+ custom app-time task", like the Mac's AppTimeForm: an app, at least / at most, minutes.
     private (string Process, string Name)? _pickedApp;
     private int _appMinutes = 30;
@@ -1195,7 +1196,8 @@ internal sealed class PeekoView : Control
             Launch(new ProcessStartInfo("explorer.exe", $"\"{_store.Root}\""));
         });
         LinkRow(g, general, ref ry, "Everything in one file", "Export JSON…", ExportJson);
-        LinkRow(g, general, ref ry, "Updates", _checkingUpdates ? "Checking…" : "Check now", CheckForUpdates);
+        LinkRow(g, general, ref ry, "Updates",
+            _installingUpdate ? "Installing…" : _checkingUpdates ? "Checking…" : "Check now", CheckForUpdates);
         Txt(g, "Peeko looks for a new version once a day.", Theme.Mono10Bold, Theme.Muted, 24, ry - 2, W - 60);
         return y + general.Height;
     }
@@ -1429,37 +1431,77 @@ internal sealed class PeekoView : Control
         Invalidate();
     }
 
-    /// <summary>
-    /// Settings → Check now. The Mac's Sparkle installs the update; Windows builds aren't signed yet,
-    /// so this offers the release page instead.
-    /// </summary>
+    /// <summary>Settings → Check now, like the Mac's: asks GitHub right away and offers what it finds.</summary>
     private async void CheckForUpdates()
     {
-        if (_checkingUpdates) return;
+        if (_checkingUpdates || _installingUpdate) return;
         _checkingUpdates = true;
         Invalidate();
+        WindowsRelease? latest;
+        string? problem;
         try
         {
-            var (latest, problem) = await new UpdateChecker(new HttpClientAdapter()).LatestAsync();
-            var current = Prefs.CurrentRelease;
-            if (latest is null)
-                Say($"Couldn't check for updates: {problem}.");
-            else if (latest.Number <= current)
-                Say($"You're on the newest version (v{current}).");
-            else
-            {
-                Prefs.AnnouncedRelease = Math.Max(Prefs.AnnouncedRelease, latest.Number);
-                var answer = Dialog(() => MessageBox.Show(this,
-                    $"Peeko v{latest.Number} is out (you have v{current}). Open the download page?", "Peeko",
-                    MessageBoxButtons.YesNo));
-                if (answer == DialogResult.Yes) Launch(new ProcessStartInfo(latest.Url) { UseShellExecute = true });
-            }
+            (latest, problem) = await new UpdateChecker(new HttpClientAdapter()).LatestAsync();
         }
         finally
         {
             _checkingUpdates = false;
             Invalidate();
         }
+        var current = Prefs.CurrentRelease;
+        if (latest is null) Say($"Couldn't check for updates: {problem}.");
+        else if (latest.Number <= current) Say($"You're on the newest version (v{current}).");
+        else
+        {
+            Prefs.AnnouncedRelease = Math.Max(Prefs.AnnouncedRelease, latest.Number);
+            OfferUpdate(latest);
+        }
+    }
+
+    /// <summary>
+    /// "Install it now?" A signed release is downloaded, checked against the Mac's Sparkle key and
+    /// swapped in, then Peeko restarts. Anything else, or any failure, offers the release page.
+    /// </summary>
+    public async void OfferUpdate(WindowsRelease latest)
+    {
+        if (_installingUpdate) return;
+        var current = Prefs.CurrentRelease;
+        if (!latest.CanInstall || !SelfUpdate.Possible)
+        {
+            OfferReleasePage(latest, $"Peeko v{latest.Number} is out (you have v{current}). Open the download page?");
+            return;
+        }
+        var answer = Dialog(() => MessageBox.Show(this,
+            $"Peeko v{latest.Number} is out (you have v{current}). Install it now? Peeko restarts by itself.", "Peeko",
+            MessageBoxButtons.YesNo));
+        if (answer != DialogResult.Yes) return;
+
+        _installingUpdate = true;
+        Invalidate();
+        string? problem;
+        try { problem = await SelfUpdate.InstallAsync(latest); }
+        finally
+        {
+            _installingUpdate = false;
+            Invalidate();
+        }
+        if (problem is not null)
+        {
+            OfferReleasePage(latest, $"Couldn't install the update: {problem}. Open the download page instead?");
+            return;
+        }
+        try { SelfUpdate.StartNewVersion(); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Say($"Peeko v{latest.Number} is installed. Open Peeko again to start it.");
+        }
+        _quit();
+    }
+
+    private void OfferReleasePage(WindowsRelease release, string question)
+    {
+        var answer = Dialog(() => MessageBox.Show(this, question, "Peeko", MessageBoxButtons.YesNo));
+        if (answer == DialogResult.Yes) Launch(new ProcessStartInfo(release.Url) { UseShellExecute = true });
     }
 
     private void ExportJson()
