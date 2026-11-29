@@ -38,7 +38,7 @@ Early days. What works right now on the Mac (Windows has all of it except the Ti
 - starts when you log in, so it's always there (you can turn that off in Settings)
 - everything saved locally, with a fresh list each morning
 
-Peeko updates itself: it looks for a new version once a day, and **Settings → Check now** looks right away. That starts with v0.3.0; on v0.2.0 or older, install the new version once by hand. On Windows, Peeko tells you when a new version is out and opens the download page, but you install it yourself for now.
+Peeko updates itself: it looks for a new version once a day, and **Settings → Check now** looks right away. That starts with v0.3.0; on v0.2.0 or older, install the new version once by hand. Windows works the same way from Peeko for Windows v2 on; on v1, install the new version once by hand.
 
 ## Install
 
