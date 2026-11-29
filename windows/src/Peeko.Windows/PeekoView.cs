@@ -28,7 +28,7 @@ internal sealed class PeekoView : Control
     public const float PopTotalH = HeaderH + TabsH + PopContentH + FooterH;
     private const float SidebarW = 230;
     private const string Version = "1.0.0";
-    private const string Build = "build 13";
+    private const string Build = "build 14";
 
     private readonly ViewMode _mode;
     private readonly Scheduler _scheduler;
@@ -54,6 +54,8 @@ internal sealed class PeekoView : Control
     private bool _searchWanted;
     private RectangleF _searchRect;
     private TaskCategory? _category;
+    private bool _hasGitHubToken = CredentialStore.Read(CredentialStore.GitHubToken) is not null;
+    private bool _checkingUpdates;
 
     /// <summary>True while a dialog this view opened is up, so the popover doesn't hide underneath it.</summary>
     public bool ShowingDialog { get; private set; }
@@ -106,8 +108,9 @@ internal sealed class PeekoView : Control
         finally { ShowingDialog = false; }
     }
 
-    private string? Ask(string title, string label, string initial = "", string okText = "Add", bool allowEmpty = false) =>
-        Dialog(() => AskText.Ask(this, title, label, initial, okText, allowEmpty));
+    private string? Ask(string title, string label, string initial = "", string okText = "Add", bool allowEmpty = false,
+        bool secret = false) =>
+        Dialog(() => AskText.Ask(this, title, label, initial, okText, allowEmpty, secret));
 
     private void Say(string message) => Dialog(() => MessageBox.Show(this, message, "Peeko"));
 
@@ -886,7 +889,11 @@ internal sealed class PeekoView : Control
 
         // GitHub
         y = Section(g, "GitHub", y);
-        var gh = new RectangleF(12, y, W - 24, 58);
+        var ghCaption = _hasGitHubToken
+            ? "Public and private pushes. Checked every 10 minutes."
+            : "Public pushes only. Add a classic token with the repo scope to count private ones too. Checked every 10 minutes.";
+        var captionH = g.MeasureString(ghCaption, Theme.Mono10Bold, new SizeF(W - 60, 200), Wrapping).Height;
+        var gh = new RectangleF(12, y, W - 24, 38 + 38 + captionH + 12);
         Gfx.FillRound(g, Theme.Card, gh, 10);
         var hasName = _settings.GithubUsername.Length > 0;
         Txt(g, hasName ? "@" + _settings.GithubUsername : "Add your username", Theme.Body13,
@@ -894,10 +901,23 @@ internal sealed class PeekoView : Control
         var ghAction = hasName ? "Edit" : "Add";
         var ghW = Measure(g, ghAction, Theme.Mono11Bold);
         Txt(g, ghAction, Theme.Mono11Bold, Theme.Green, gh.Right - 12 - ghW, y + 12);
-        Txt(g, "Public pushes only. Checked every 10 minutes.", Theme.Mono10Bold, Theme.Muted, 24, y + 34, W - 60);
-        AddHit(gh, () =>
+        var nameRow = new RectangleF(gh.X, y, gh.Width, 38);
+
+        // the optional token, like the Mac's: it lives in Credential Manager, the view only knows if one is saved
+        var tokenY = y + 38;
+        g.FillRectangle(Gfx.Brush(Theme.Divider), gh.X + 12, tokenY, gh.Width - 24, 1);
+        Txt(g, _hasGitHubToken ? "Token saved in Credential Manager" : "Token for private repos (optional)", Theme.Body13,
+            _hasGitHubToken ? Theme.Chalk : Theme.Muted, 24, tokenY + 10, gh.Width - 90);
+        var tokenAction = _hasGitHubToken ? "Remove" : "Add";
+        var tokenW = Measure(g, tokenAction, Theme.Mono11Bold);
+        Txt(g, tokenAction, Theme.Mono11Bold, _hasGitHubToken ? Theme.Muted : Theme.Green, gh.Right - 12 - tokenW, tokenY + 12);
+        AddHit(new RectangleF(gh.X, tokenY, gh.Width, 38), _hasGitHubToken ? () => SetGitHubToken("") : AskForGitHubToken);
+        TxtWrap(g, ghCaption, Theme.Mono10Bold, Theme.Muted, 24, tokenY + 38 + 2, W - 60, 4);
+
+        AddHit(nameRow, () =>
         {
-            var name = Ask("GitHub username", "Public pushes only. Leave it empty to clear.",
+            var name = Ask("GitHub username",
+                _hasGitHubToken ? "Public and private pushes. Leave it empty to clear." : "Public pushes only. Leave it empty to clear.",
                 _settings.GithubUsername, "Save", allowEmpty: true);
             if (name is null) return;
             name = name.Trim().TrimStart('@');
@@ -909,7 +929,7 @@ internal sealed class PeekoView : Control
             SetGithubUsername(name);
             Invalidate();
         });
-        y += 58 + 14;
+        y += gh.Height + 14;
 
         // Notifications
         y = Section(g, "Notifications", y);
@@ -942,18 +962,19 @@ internal sealed class PeekoView : Control
 
         // General
         y = Section(g, "General", y);
-        var general = new RectangleF(12, y, W - 24, 4 * 38 + 6);
+        var general = new RectangleF(12, y, W - 24, 4 * 38 + 6 + 18);
         Gfx.FillRound(g, Theme.Card, general, 10);
         ry = y + 3;
-        ToggleRow(g, general, ref ry, "Launch at login", LaunchAtLogin, false, () => { LaunchAtLogin = !LaunchAtLogin; Invalidate(); });
+        ToggleRow(g, general, ref ry, "Launch at login", Prefs.LaunchAtLogin, false,
+            () => { Prefs.LaunchAtLogin = !Prefs.LaunchAtLogin; Invalidate(); });
         LinkRow(g, general, ref ry, "Your data", "Open in Explorer", () =>
         {
             Directory.CreateDirectory(_store.Root);
             Launch(new ProcessStartInfo("explorer.exe", $"\"{_store.Root}\""));
         });
         LinkRow(g, general, ref ry, "Everything in one file", "Export JSON…", ExportJson);
-        LinkRow(g, general, ref ry, "Updates", "Releases on GitHub", () =>
-            Launch(new ProcessStartInfo("https://github.com/STACK-42/peeko/releases") { UseShellExecute = true }));
+        LinkRow(g, general, ref ry, "Updates", _checkingUpdates ? "Checking…" : "Check now", CheckForUpdates);
+        Txt(g, "Peeko looks for a new version once a day.", Theme.Mono10Bold, Theme.Muted, 24, ry - 2, W - 60);
         return y + general.Height;
     }
 
@@ -1153,21 +1174,68 @@ internal sealed class PeekoView : Control
 
     // ───────────────────────── settings actions
 
-    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-
-    private static bool LaunchAtLogin
+    private void AskForGitHubToken()
     {
-        get
+        var token = Ask("GitHub token",
+            "Counts pushes to your private repos too. A classic token with the repo scope works. "
+            + "Peeko keeps it in Windows Credential Manager and sends it only to GitHub.",
+            okText: "Save", secret: true);
+        if (token is not null) SetGitHubToken(token);
+    }
+
+    /// <summary>Saves the token to Credential Manager, or removes it when blank, and checks GitHub again with it.</summary>
+    private void SetGitHubToken(string token)
+    {
+        var trimmed = token.Trim();
+        if (trimmed.Length == 0)
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-            return key?.GetValue("Peeko") is string;
+            CredentialStore.Delete(CredentialStore.GitHubToken);
+            _hasGitHubToken = false;
         }
-        set
+        else
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
-            if (key is null) return;
-            if (value) key.SetValue("Peeko", $"\"{Environment.ProcessPath}\"");
-            else key.DeleteValue("Peeko", throwOnMissingValue: false);
+            if (!CredentialStore.Save(trimmed, CredentialStore.GitHubToken))
+            {
+                Say("Couldn't save the GitHub token to Credential Manager.");
+                return;
+            }
+            _hasGitHubToken = true;
+        }
+        _scheduler.SetGitHubToken(_hasGitHubToken ? trimmed : null);
+        _ = Task.Run(() => _scheduler.RefreshAsync(DateTimeOffset.Now));
+        Invalidate();
+    }
+
+    /// <summary>
+    /// Settings → Check now. The Mac's Sparkle installs the update; Windows builds aren't signed yet,
+    /// so this offers the release page instead.
+    /// </summary>
+    private async void CheckForUpdates()
+    {
+        if (_checkingUpdates) return;
+        _checkingUpdates = true;
+        Invalidate();
+        try
+        {
+            var (latest, problem) = await new UpdateChecker(new HttpClientAdapter()).LatestAsync();
+            var current = Prefs.CurrentRelease;
+            if (latest is null)
+                Say($"Couldn't check for updates: {problem}.");
+            else if (latest.Number <= current)
+                Say($"You're on the newest version (v{current}).");
+            else
+            {
+                Prefs.AnnouncedRelease = Math.Max(Prefs.AnnouncedRelease, latest.Number);
+                var answer = Dialog(() => MessageBox.Show(this,
+                    $"Peeko v{latest.Number} is out (you have v{current}). Open the download page?", "Peeko",
+                    MessageBoxButtons.YesNo));
+                if (answer == DialogResult.Yes) Launch(new ProcessStartInfo(latest.Url) { UseShellExecute = true });
+            }
+        }
+        finally
+        {
+            _checkingUpdates = false;
+            Invalidate();
         }
     }
 

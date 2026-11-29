@@ -6,7 +6,7 @@ namespace Peeko.Windows;
 /// </summary>
 internal static class AskText
 {
-    public static string? Ask(IWin32Window owner, string title, string label, string initial = "", string okText = "Add", bool allowEmpty = false)
+    public static string? Ask(IWin32Window owner, string title, string label, string initial = "", string okText = "Add", bool allowEmpty = false, bool secret = false)
     {
         using var form = new Form
         {
@@ -48,6 +48,7 @@ internal static class AskText
         {
             Text = initial,
             Width = width,
+            UseSystemPasswordChar = secret,   // a token shows as dots, like the Mac's SecureField
             BackColor = Color.FromArgb(0x24, 0x24, 0x24),
             ForeColor = Theme.Chalk,
             BorderStyle = BorderStyle.FixedSingle,

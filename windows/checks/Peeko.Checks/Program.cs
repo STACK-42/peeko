@@ -357,6 +357,70 @@ DayRecord Spans(params (DateTimeOffset s, DateTimeOffset e)[] spans)
             && !GitHubEventsClient.IsValidUsername("a b"));
     }
 
+    // a token counts private pushes too (mirrors the macOS GitHubEventsClient checks)
+    {
+        var replies = new Queue<HttpResult>(new[]
+        {
+            FakeHttp.Ok("[]", "\"public\""),
+            FakeHttp.Ok($"[{{\"type\":\"PushEvent\",\"created_at\":\"{Today(noon.AddHours(-3))}\"}}]"),
+            new HttpResult(401, Array.Empty<byte>(), new Dictionary<string, string>()),
+        });
+        var h = new FakeHttp { Respond = _ => replies.Count > 0 ? replies.Dequeue() : FakeHttp.Ok("[]") };
+        var client = new GitHubEventsClient(h);
+        await client.EventsAsync("octocat", noon);
+        client.SetToken("  ghp_secret \n");
+        var privateEvents = await client.EventsAsync("octocat", noon.AddSeconds(1));
+        Check("github token: setting one drops the cache and refetches right away", privateEvents?.Count == 1);
+        var withToken = h.Requests[^1];
+        Check("github token: asks for all events, private ones included",
+            withToken.Url == "https://api.github.com/users/octocat/events?per_page=100");
+        Check("github token: sends the trimmed token", withToken.Headers!["Authorization"] == "Bearer ghp_secret");
+        Check("github token: doesn't reuse the public endpoint's ETag", !withToken.Headers!.ContainsKey("If-None-Match"));
+        Check("github token: no Authorization header without one", !h.Requests[0].Headers!.ContainsKey("Authorization"));
+        await client.EventsAsync("octocat", noon.AddSeconds(601));
+        Check("github token: 401 -> bad token", client.ProblemFor("octocat") == "GitHub didn't accept your token");
+        client.SetToken("   ");
+        Check("github token: clearing it clears its problem", client.ProblemFor("octocat") is null);
+        await client.EventsAsync("octocat", noon.AddSeconds(602));
+        var afterClear = h.Requests[^1];
+        Check("github token: a blank one goes back to public events",
+            afterClear.Url.Contains("/users/octocat/events/public") && !afterClear.Headers!.ContainsKey("Authorization"));
+    }
+
+    // updates: the newest windows-vN release, never a Mac tag or a draft
+    {
+        var releases = """
+            [{"tag_name":"v0.3.0","draft":false,"html_url":"https://x/mac"},
+             {"tag_name":"windows-v3","draft":true,"html_url":"https://x/w3"},
+             {"tag_name":"windows-v2","draft":false,"prerelease":true,"html_url":"https://x/w2"},
+             {"tag_name":"windows-v1","draft":false,"html_url":"https://x/w1"},
+             {"tag_name":"windows-v10-beta","draft":false}]
+            """;
+        var newest = UpdateChecker.Newest(System.Text.Encoding.UTF8.GetBytes(releases));
+        Check("updates: newest Windows release, skipping Mac tags and drafts", newest == new WindowsRelease(2, "https://x/w2"));
+        Check("updates: announce a newer one once", UpdateChecker.ShouldAnnounce(newest, 1, 0)
+            && !UpdateChecker.ShouldAnnounce(newest, 1, 2) && !UpdateChecker.ShouldAnnounce(newest, 2, 0)
+            && !UpdateChecker.ShouldAnnounce(null, 1, 0));
+        var h = new FakeHttp { Respond = _ => FakeHttp.Ok(releases) };
+        var (latest, problem) = await new UpdateChecker(h).LatestAsync();
+        Check("updates: asks the releases API as Peeko-App", latest?.Number == 2 && problem is null
+            && h.Requests[0].Url == UpdateChecker.ReleasesUrl && h.Requests[0].Headers!["User-Agent"] == "Peeko-App"
+            && !h.Requests[0].Headers!.ContainsKey("Authorization"));
+        h.Respond = _ => throw new HttpRequestException("offline");
+        Check("updates: offline -> a problem, not a crash", (await new UpdateChecker(h).LatestAsync()).Problem!.StartsWith("can't reach GitHub"));
+    }
+
+    // launch at login: on once by default, never from a temporary folder
+    {
+        var temp = Path.GetTempPath();
+        var installed = Path.Combine(Path.GetTempPath(), "..", "apps", "Peeko.exe");
+        Check("login default: turns on the first time", LaunchAtLoginDefault.ShouldApply(false, installed, temp));
+        Check("login default: only once, so switching it off sticks", !LaunchAtLoginDefault.ShouldApply(true, installed, temp));
+        Check("login default: waits while running from a zip in %TEMP%",
+            !LaunchAtLoginDefault.ShouldApply(false, Path.Combine(temp, "Temp1_Peeko.zip", "Peeko.exe"), temp));
+        Check("login default: no exe path, no change", !LaunchAtLoginDefault.ShouldApply(false, null, temp));
+    }
+
     // Duolingo, LeetCode, Codeforces, feeds
     async Task<TaskState> Run(TaskDefinition task, Func<HttpRequest, HttpResult> respond)
     {
