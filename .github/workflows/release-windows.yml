@@ -39,6 +39,20 @@ jobs:
           # LF, not CRLF, so `shasum -c` works on Mac and Linux too.
           [IO.File]::WriteAllText("dist/$env:NAME.zip.sha256", "$hash  $env:NAME.zip`n")
 
+      # The installed app updates itself only from a zip signed with the Mac's Sparkle key, so without
+      # the key nothing could install this release; stop here, like the Mac release does.
+      - name: Sign the zip
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if (-not $env:SPARKLE_PRIVATE_KEY) { Write-Output "::error::The SPARKLE_PRIVATE_KEY secret isn't set"; exit 1 }
+          dotnet build windows/tools/Peeko.SignUpdate -c Release --nologo -v quiet
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # --no-build keeps build output out of the signature; the tool prints only the signature.
+          $sig = dotnet run --project windows/tools/Peeko.SignUpdate -c Release --no-build -- "dist/$env:NAME.zip" | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0 -or -not $sig) { exit 1 }
+          [IO.File]::WriteAllText("dist/$env:NAME.zip.sig", "$sig`n")
+
       # Never "Latest": the Mac install script and download button follow releases/latest.
       - uses: softprops/action-gh-release@v3
         with:
@@ -52,3 +66,4 @@ jobs:
           files: |
             dist/${{ env.NAME }}.zip
             dist/${{ env.NAME }}.zip.sha256
+            dist/${{ env.NAME }}.zip.sig

@@ -28,7 +28,7 @@ internal sealed class PeekoView : Control
     public const float PopTotalH = HeaderH + TabsH + PopContentH + FooterH;
     private const float SidebarW = 230;
     private const string Version = "1.0.0";
-    private const string Build = "build 14";
+    private const string Build = "build 16";
 
     private readonly ViewMode _mode;
     private readonly Scheduler _scheduler;
@@ -56,6 +56,13 @@ internal sealed class PeekoView : Control
     private TaskCategory? _category;
     private bool _hasGitHubToken = CredentialStore.Read(CredentialStore.GitHubToken) is not null;
     private bool _checkingUpdates;
+    private bool _installingUpdate;
+    // "+ custom app-time task", like the Mac's AppTimeForm: an app, at least / at most, minutes.
+    private (string Process, string Name)? _pickedApp;
+    private int _appMinutes = 30;
+    private bool _appLimit;
+    private int _onboardingStep;
+    private bool Onboarding => !_settings.HasCompletedOnboarding;
 
     /// <summary>True while a dialog this view opened is up, so the popover doesn't hide underneath it.</summary>
     public bool ShowingDialog { get; private set; }
@@ -199,7 +206,7 @@ internal sealed class PeekoView : Control
             _originX = 0;
             _originY = _content.Y + 10 - _scroll;
             DrawHeader(g, tasks, states, streak);
-            DrawTabs(g);
+            if (!Onboarding) DrawTabs(g);
         }
         else
         {
@@ -214,19 +221,19 @@ internal sealed class PeekoView : Control
             _content = new RectangleF(detailX, 0, Math.Max(width - detailX, 0), height);
             _originX = columnX - 12;
             _originY = 48 - _scroll;
-            titleH = 72;
+            titleH = Onboarding ? 0 : 72;
         }
 
         var saved = g.Save();
         g.IntersectClip(_content);
         g.TranslateTransform(_originX, _originY);
-        if (_mode == ViewMode.Window)
+        if (_mode == ViewMode.Window && !Onboarding)
         {
             DrawPageTitle(g, tasks, states);
             g.TranslateTransform(0, titleH);
             _originY += titleH;
         }
-        var end = _tab switch
+        var end = Onboarding ? DrawOnboarding(g) : _tab switch
         {
             Tab.Today => DrawToday(g, tasks, states),
             Tab.Explore => _mode == ViewMode.Window ? DrawExploreGrid(g) : DrawCatalog(g),
@@ -263,7 +270,7 @@ internal sealed class PeekoView : Control
 
         var y = 96f;
         var index = 0;
-        foreach (var tab in Enum.GetValues<Tab>())
+        foreach (var tab in Onboarding ? Array.Empty<Tab>() : Enum.GetValues<Tab>())
         {
             index++;
             var selected = tab == _tab;
@@ -414,7 +421,7 @@ internal sealed class PeekoView : Control
             }
             else if (!Verifiers.IsVerifiable(task))
             {
-                var label = VerifierType.IsMacOnly(task.Type) ? "Mac only" : "auto · soon";
+                var label = task.IsMacOnly ? "Mac only" : "auto · soon";
                 var w = Measure(g, label, Theme.Mono9) + 12;
                 Gfx.StrokeRound(g, Color.FromArgb(102, Theme.Muted), new RectangleF(row.Right - 12 - w, row.Y + 17, w, 18), 9);
                 Txt(g, label, Theme.Mono9, Theme.Muted, row.Right - 12 - w + 6, row.Y + 21);
@@ -449,7 +456,7 @@ internal sealed class PeekoView : Control
         var p = task.Params;
         if (state is TaskState.Done d) return TaskDetail.Done(task, d.At);
         if (state is TaskState.Failed) return TaskDetail.Missed(task);
-        if (VerifierType.IsMacOnly(task.Type)) return "only works in the macOS app";
+        if (task.IsMacOnly) return "only works in the macOS app";
 
         if (task.Type == VerifierType.AppLimit && p.Minutes == 0)
             return $"so far so good · until {p.Until ?? "noon"}";
@@ -623,6 +630,116 @@ internal sealed class PeekoView : Control
         _ = Task.Run(() => _scheduler.RefreshAsync(DateTimeOffset.Now));
     }
 
+    // ── first launch (OnboardingView on macOS)
+
+    /// <summary>
+    /// First launch only, like the Mac: who Peeko is, may it send balloons, and an optional GitHub
+    /// username. The tabs stay hidden until it's done.
+    /// </summary>
+    private float DrawOnboarding(Graphics g)
+    {
+        var x = 20f;
+        var w = W - 40;
+        var y = _mode == ViewMode.Window ? 40f : 12f;
+
+        float Body(string text, Font font, Color color, float top, int lines = 8) =>
+            top + TxtWrap(g, text, font, color, x, top, w, lines) + 12;
+
+        switch (_onboardingStep)
+        {
+            case 0:
+                Txt(g, "Hi, I'm Peeko.", Theme.Display26, Theme.Chalk, x, y);
+                y = Body("I hang out down in the tray and keep an eye on your daily list. When I see you've done "
+                         + "something, like time in VS Code or a push to GitHub, I tick it off for you. The rest you tap yourself.",
+                    Theme.Body13, Color.FromArgb(217, Theme.Chalk), y + 44);
+                y = Body("Everything stays on this PC. No account, no tracking.", Theme.Mono11, Theme.Muted, y, 3);
+                y = Pill(g, "Sounds good", x, y + 4, () => { _onboardingStep = 1; Invalidate(); }).Bottom;
+                break;
+            case 1:
+                Txt(g, "Can I ping you?", Theme.Display26, Theme.Chalk, x, y);
+                y = Body("I'll send a note when I tick something off for you, a nudge to stand up and walk after an hour "
+                         + "at the screen, and one in the evening if something's left. You can turn any of these off in Settings.",
+                    Theme.Body13, Color.FromArgb(217, Theme.Chalk), y + 44);
+                var allow = Pill(g, "Allow notifications", x, y + 4, () => AnswerNotifications(true));
+                Skip(g, "Not now", allow.Right + 16, allow.Y + 9, () => AnswerNotifications(false));
+                y = allow.Bottom;
+                break;
+            default:
+                Txt(g, "On GitHub?", Theme.Display26, Theme.Chalk, x, y);
+                y = Body("Give me your username and I'll check for a public push each day. You can skip this and add it "
+                         + "later in Settings.", Theme.Body13, Color.FromArgb(217, Theme.Chalk), y + 44);
+                var add = Pill(g, "Add my username", x, y + 4, AskOnboardingUsername);
+                Skip(g, "Skip", add.Right + 16, add.Y + 9, FinishOnboarding);
+                y = add.Bottom;
+                break;
+        }
+
+        // the three dots, the current one stretched into a pill
+        y += 28;
+        var dx = x;
+        for (var i = 0; i < 3; i++)
+        {
+            var current = i == _onboardingStep;
+            var dot = new RectangleF(dx, y, current ? 16 : 6, 6);
+            Gfx.FillRound(g, current ? Theme.Green : Color.FromArgb(89, Theme.Muted), dot, 3);
+            dx += dot.Width + 6;
+        }
+        return y + 6;
+    }
+
+    private RectangleF Pill(Graphics g, string text, float x, float y, Action click)
+    {
+        var r = new RectangleF(x, y, Measure(g, text, Theme.Title13) + 32, 32);
+        Gfx.FillRound(g, IsHover(r) ? ControlPaint.Light(Theme.Green, 0.15f) : Theme.Green, r, 16);
+        Txt(g, text, Theme.Title13, Theme.Night, r.X + 16, r.Y + 8);
+        AddHit(r, click);
+        return r;
+    }
+
+    private void Skip(Graphics g, string text, float x, float y, Action click)
+    {
+        var w = Measure(g, text, Theme.Mono12);
+        Txt(g, text, Theme.Mono12, Theme.Muted, x, y);
+        AddHit(new RectangleF(x - 6, y - 8, w + 12, 32), click);
+    }
+
+    /// <summary>
+    /// Windows needs no permission for balloons, so "Not now" switches Peeko's own balloons off
+    /// instead (the done note, break and evening reminders); each is back on in Settings.
+    /// </summary>
+    private void AnswerNotifications(bool allow)
+    {
+        _settings.NotificationsEnabled = allow;
+        _settings.BreakRemindersEnabled = allow;
+        _settings.EveningNudgeEnabled = allow;
+        _store.Save(_settings);
+        _onboardingStep = 2;
+        Invalidate();
+    }
+
+    private void AskOnboardingUsername()
+    {
+        var name = Ask("Your GitHub username", "I'll check for a public push each day.", okText: "Done");
+        if (name is null) return;
+        name = name.Trim().TrimStart('@');
+        if (!GitHubEventsClient.IsValidUsername(name))
+        {
+            Say("That doesn't look like a GitHub username.");
+            return;
+        }
+        SetGithubUsername(name);
+        FinishOnboarding();
+    }
+
+    private void FinishOnboarding()
+    {
+        _settings.HasCompletedOnboarding = true;
+        _store.Save(_settings);
+        _onboardingStep = 0;
+        _tab = Tab.Today;
+        Invalidate();
+    }
+
     // ── window Explore: search, category chips and a card grid (CatalogGridView on macOS)
 
     private bool Matches(TaskDefinition task)
@@ -764,7 +881,7 @@ internal sealed class PeekoView : Control
         Txt(g, $"· {kind.Name}", Theme.Mono10, Color.FromArgb(204, kind.Color), r.X + 16, r.Bottom - 28);
     }
 
-    /// <summary>The "Custom manual task … Add" row, shared by both layouts.</summary>
+    /// <summary>The "Custom manual task … Add" row and the app-time form, shared by both layouts.</summary>
     private float DrawAddRow(Graphics g, float y)
     {
         var add = new RectangleF(12, y, W - 24, 38);
@@ -778,7 +895,113 @@ internal sealed class PeekoView : Control
             if (title is not null) _scheduler.AddCustomManual(title);
             Invalidate();
         });
-        return y + 38;
+        return DrawAppTimeForm(g, y + 38 + 8);
+    }
+
+    /// <summary>
+    /// The Mac's "+ custom app-time task": pick an app, at least / at most, minutes, Add. Two rows
+    /// so it fits the 320 px popover.
+    /// </summary>
+    private float DrawAppTimeForm(Graphics g, float y)
+    {
+        var form = new RectangleF(12, y, W - 24, 76);
+        Gfx.StrokeRound(g, Theme.Outline, form, 10);
+
+        var picked = _pickedApp is { } app ? app.Name : null;
+        var addW = Measure(g, "Add", Theme.Mono11Bold);
+        Txt(g, (picked ?? "Pick an app") + "  ▾", Theme.Body13, picked is null ? Theme.Muted : Theme.Chalk, 24, y + 10,
+            form.Width - addW - 48);
+        Txt(g, "Add", Theme.Mono11Bold, picked is null ? Theme.Muted : Theme.Green, form.Right - 12 - addW, y + 12);
+        AddHit(new RectangleF(form.X, y, form.Width - addW - 24, 38), PickApp);
+        AddHit(new RectangleF(form.Right - addW - 24, y, addW + 24, 38), AddAppTimeTask);
+
+        var ry = y + 38;
+        g.FillRectangle(Gfx.Brush(Theme.Divider), form.X + 12, ry, form.Width - 24, 1);
+        Txt(g, _appLimit ? "at most" : "at least", Theme.Mono11Bold, _appLimit ? Theme.Blush : Theme.Green, 24, ry + 12);
+        AddHit(new RectangleF(form.X, ry, form.Width / 2, 38), () => { _appLimit = !_appLimit; Invalidate(); });
+        StepperRow(g, form, ref ry, "", $"{_appMinutes} min",
+            () => { _appMinutes = Math.Max(5, _appMinutes - 5); Invalidate(); },
+            () => { _appMinutes = Math.Min(480, _appMinutes + 5); Invalidate(); });
+        return y + form.Height;
+    }
+
+    /// <summary>Running apps with a window, then "Choose a program…", like the Mac's app menu.</summary>
+    private void PickApp()
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        foreach (var app in RunningApps())
+            menu.Items.Add(app.Name, null, (_, _) => { _pickedApp = app; Invalidate(); });
+        if (menu.Items.Count > 0) menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Choose a program…", null, (_, _) => BeginInvoke(ChooseProgram));
+        ShowingDialog = true;   // keep the popover open while the menu is up
+        menu.Closed += (_, _) =>
+        {
+            ShowingDialog = false;
+            BeginInvoke(menu.Dispose);
+        };
+        menu.Show(this, PointToClient(Cursor.Position));
+    }
+
+    private void ChooseProgram()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Choose a program",
+            Filter = "Programs|*.exe",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+        };
+        if (Dialog(() => dialog.ShowDialog(this)) != DialogResult.OK) return;
+        var process = Path.GetFileNameWithoutExtension(dialog.FileName);
+        string? name = null;
+        try { name = FileVersionInfo.GetVersionInfo(dialog.FileName).FileDescription; }
+        catch (FileNotFoundException) { }
+        _pickedApp = (process, string.IsNullOrWhiteSpace(name) ? process : name.Trim());
+        Invalidate();
+    }
+
+    private void AddAppTimeTask()
+    {
+        if (_pickedApp is not { } app) return;
+        _scheduler.AddCustom(_appLimit
+            ? TaskDefinition.CustomAppLimit(app.Process, app.Name, _appMinutes)
+            : TaskDefinition.CustomAppTime(app.Process, app.Name, _appMinutes));
+        _pickedApp = null;
+        Invalidate();
+    }
+
+    // Hosts whose name isn't the app: Store apps all run in ApplicationFrameHost, so it would count every one.
+    private static readonly HashSet<string> NotApps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ApplicationFrameHost", "TextInputHost", "ShellExperienceHost", "SearchHost", "StartMenuExperienceHost",
+    };
+
+    /// <summary>Processes with a main window, named by their file description ("Visual Studio Code"), A to Z.</summary>
+    private static List<(string Process, string Name)> RunningApps()
+    {
+        var me = Environment.ProcessId;
+        var apps = new Dictionary<string, (string Process, string Name)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in Process.GetProcesses())
+        {
+            using (p)
+            {
+                try
+                {
+                    if (p.Id == me || p.MainWindowHandle == IntPtr.Zero || NotApps.Contains(p.ProcessName)
+                        || apps.ContainsKey(p.ProcessName))
+                        continue;
+                    var name = p.ProcessName;
+                    try
+                    {
+                        var description = p.MainModule?.FileVersionInfo.FileDescription;
+                        if (!string.IsNullOrWhiteSpace(description)) name = description.Trim();
+                    }
+                    catch (System.ComponentModel.Win32Exception) { }   // an elevated or protected process
+                    apps[p.ProcessName] = (p.ProcessName, name);
+                }
+                catch (InvalidOperationException) { }   // it quit while we looked
+            }
+        }
+        return apps.Values.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
     private Font? _searchFont;
@@ -973,7 +1196,8 @@ internal sealed class PeekoView : Control
             Launch(new ProcessStartInfo("explorer.exe", $"\"{_store.Root}\""));
         });
         LinkRow(g, general, ref ry, "Everything in one file", "Export JSON…", ExportJson);
-        LinkRow(g, general, ref ry, "Updates", _checkingUpdates ? "Checking…" : "Check now", CheckForUpdates);
+        LinkRow(g, general, ref ry, "Updates",
+            _installingUpdate ? "Installing…" : _checkingUpdates ? "Checking…" : "Check now", CheckForUpdates);
         Txt(g, "Peeko looks for a new version once a day.", Theme.Mono10Bold, Theme.Muted, 24, ry - 2, W - 60);
         return y + general.Height;
     }
@@ -1031,6 +1255,7 @@ internal sealed class PeekoView : Control
         "book" => "📖", "laptopcomputer" => "💻", "scope" => "🎯", "music.note" => "🎵",
         "paintpalette" => "🎨", "drop" => "💧", "checkmark.circle" => "✅", "github" => "🐙",
         "pencil" => "✏️", "figure.walk" => "🚶", "moon" => "🌙", "sun.max" => "☀️",
+        "timer" => "⏱️", "hourglass" => "⏳",
         _ => "●",
     };
 
@@ -1206,37 +1431,77 @@ internal sealed class PeekoView : Control
         Invalidate();
     }
 
-    /// <summary>
-    /// Settings → Check now. The Mac's Sparkle installs the update; Windows builds aren't signed yet,
-    /// so this offers the release page instead.
-    /// </summary>
+    /// <summary>Settings → Check now, like the Mac's: asks GitHub right away and offers what it finds.</summary>
     private async void CheckForUpdates()
     {
-        if (_checkingUpdates) return;
+        if (_checkingUpdates || _installingUpdate) return;
         _checkingUpdates = true;
         Invalidate();
+        WindowsRelease? latest;
+        string? problem;
         try
         {
-            var (latest, problem) = await new UpdateChecker(new HttpClientAdapter()).LatestAsync();
-            var current = Prefs.CurrentRelease;
-            if (latest is null)
-                Say($"Couldn't check for updates: {problem}.");
-            else if (latest.Number <= current)
-                Say($"You're on the newest version (v{current}).");
-            else
-            {
-                Prefs.AnnouncedRelease = Math.Max(Prefs.AnnouncedRelease, latest.Number);
-                var answer = Dialog(() => MessageBox.Show(this,
-                    $"Peeko v{latest.Number} is out (you have v{current}). Open the download page?", "Peeko",
-                    MessageBoxButtons.YesNo));
-                if (answer == DialogResult.Yes) Launch(new ProcessStartInfo(latest.Url) { UseShellExecute = true });
-            }
+            (latest, problem) = await new UpdateChecker(new HttpClientAdapter()).LatestAsync();
         }
         finally
         {
             _checkingUpdates = false;
             Invalidate();
         }
+        var current = Prefs.CurrentRelease;
+        if (latest is null) Say($"Couldn't check for updates: {problem}.");
+        else if (latest.Number <= current) Say($"You're on the newest version (v{current}).");
+        else
+        {
+            Prefs.AnnouncedRelease = Math.Max(Prefs.AnnouncedRelease, latest.Number);
+            OfferUpdate(latest);
+        }
+    }
+
+    /// <summary>
+    /// "Install it now?" A signed release is downloaded, checked against the Mac's Sparkle key and
+    /// swapped in, then Peeko restarts. Anything else, or any failure, offers the release page.
+    /// </summary>
+    public async void OfferUpdate(WindowsRelease latest)
+    {
+        if (_installingUpdate) return;
+        var current = Prefs.CurrentRelease;
+        if (!latest.CanInstall || !SelfUpdate.Possible)
+        {
+            OfferReleasePage(latest, $"Peeko v{latest.Number} is out (you have v{current}). Open the download page?");
+            return;
+        }
+        var answer = Dialog(() => MessageBox.Show(this,
+            $"Peeko v{latest.Number} is out (you have v{current}). Install it now? Peeko restarts by itself.", "Peeko",
+            MessageBoxButtons.YesNo));
+        if (answer != DialogResult.Yes) return;
+
+        _installingUpdate = true;
+        Invalidate();
+        string? problem;
+        try { problem = await SelfUpdate.InstallAsync(latest); }
+        finally
+        {
+            _installingUpdate = false;
+            Invalidate();
+        }
+        if (problem is not null)
+        {
+            OfferReleasePage(latest, $"Couldn't install the update: {problem}. Open the download page instead?");
+            return;
+        }
+        try { SelfUpdate.StartNewVersion(); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Say($"Peeko v{latest.Number} is installed. Open Peeko again to start it.");
+        }
+        _quit();
+    }
+
+    private void OfferReleasePage(WindowsRelease release, string question)
+    {
+        var answer = Dialog(() => MessageBox.Show(this, question, "Peeko", MessageBoxButtons.YesNo));
+        if (answer == DialogResult.Yes) Launch(new ProcessStartInfo(release.Url) { UseShellExecute = true });
     }
 
     private void ExportJson()

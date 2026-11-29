@@ -75,7 +75,8 @@ The Windows app in `windows/` has its own tags, `windows-v1`, `windows-v2` and s
 1. runs `windows/checks/Peeko.Checks`
 2. publishes a self-contained `Peeko.exe` for win-x64
 3. zips it as `Peeko-Windows-vN.zip` with a `.sha256` next to it
-4. creates a prerelease that is never marked Latest, so `releases/latest` (the Mac download button and `install.sh`) keeps pointing at the Mac release
+4. signs the zip with `windows/tools/Peeko.SignUpdate`, using the same `SPARKLE_PRIVATE_KEY` secret as the Mac, and uploads the signature as `Peeko-Windows-vN.zip.sig`. Installed copies (v2 and later) install an update by themselves only when this signature matches `SUPublicEDKey`, so the job stops if the secret is missing. If the key ever changes, change `UpdateSignature.PublicKey` in `windows/src/Peeko.Core/Updates.cs` with it (a check compares the two)
+5. creates a prerelease that is never marked Latest, so `releases/latest` (the Mac download button and `install.sh`) keeps pointing at the Mac release
 
 Before tagging, bump `<Version>` in `windows/src/Peeko.Windows/Peeko.Windows.csproj` and the `Build` string in `PeekoView.cs`, then point the README and site links at the new zip.
 

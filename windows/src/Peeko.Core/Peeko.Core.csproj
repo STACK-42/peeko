@@ -5,4 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Peeko.Core</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Ed25519, to check update signatures against the Mac's Sparkle key; .NET 8 has none built in -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+  </ItemGroup>
 </Project>

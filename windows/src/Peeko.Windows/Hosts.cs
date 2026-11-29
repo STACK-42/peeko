@@ -195,6 +195,8 @@ internal sealed class MainWindow : Form
 
     public void AllowClose() => _reallyClose = true;
 
+    public PeekoView View => _view;
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (!_reallyClose && e.CloseReason == CloseReason.UserClosing)

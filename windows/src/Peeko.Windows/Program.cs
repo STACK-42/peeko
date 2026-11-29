@@ -35,8 +35,10 @@ internal static class Program
     private const string ShowEventName = @"Local\com.a7med7x7.peeko.show";
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        // Started by an update: let the old copy quit first, so the lock below is ours.
+        SelfUpdate.WaitForPreviousVersion(args);
         using var mutex = new Mutex(true, MutexName, out var first);
         if (!first)
         {
@@ -52,6 +54,7 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Report(e.ExceptionObject as Exception, fatal: true);
         TaskScheduler.UnobservedTaskException += (_, e) => { Log(e.Exception); e.SetObserved(); };
 
+        SelfUpdate.CleanUp();
         ApplicationConfiguration.Initialize();
         try
         {
@@ -141,6 +144,7 @@ internal sealed class TrayContext : ApplicationContext
         UpdateIcon();
 
         _scheduler.Start();
+        Prefs.RepairLaunchAtLogin();
         Prefs.TurnOnLaunchAtLoginOnce();
         // Look for a new release a minute after launch, then once a day.
         _updateTimer.Tick += (_, _) =>
@@ -151,7 +155,13 @@ internal sealed class TrayContext : ApplicationContext
         _updateTimer.Start();
         _tray.BalloonTipClicked += (_, _) =>
         {
-            if (_balloonRelease is { } release) OpenPage(release.Url);
+            if (_balloonRelease is not { } release) return;
+            if (release.CanInstall && SelfUpdate.Possible)
+            {
+                OpenWindow();
+                _window.View.OfferUpdate(release);
+            }
+            else OpenPage(release.Url);
         };
         // First launch opens the window so Peeko is easy to find; after that it lives in the tray.
         _window.Bring();
@@ -190,7 +200,18 @@ internal sealed class TrayContext : ApplicationContext
     private List<TaskDefinition> LoadTasks()
     {
         var list = _store.LoadTaskList();
-        if (list.Tasks.Count > 0) return list.Tasks;
+        if (list.Tasks.Count > 0)
+        {
+            // Not a first launch: someone already using Peeko skips the welcome screen.
+            if (!_settings.HasCompletedOnboarding)
+            {
+                _settings.HasCompletedOnboarding = true;
+                try { _store.Save(_settings); } catch (IOException) { }
+            }
+            // Presets switched on in the Mac app get this catalog's processNames, so they tick here too.
+            if (Catalog.AdoptProcessNames(list.Tasks, LoadPresets())) _store.Save(list);
+            return list.Tasks;
+        }
 
         var starter = LoadPresets()
             .Where(p => p.Type is VerifierType.Manual or VerifierType.AppTime)
@@ -200,8 +221,8 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     /// <summary>
-    /// A gentle reminder, like Sparkle's on the Mac: one balloon per new release. Windows builds
-    /// aren't signed yet, so it opens the release page instead of installing anything itself.
+    /// A gentle reminder, like Sparkle's on the Mac: one balloon per new release. Clicking it offers
+    /// to install (signed releases) or opens the release page.
     /// </summary>
     private async Task CheckForUpdateAsync()
     {
@@ -211,7 +232,8 @@ internal sealed class TrayContext : ApplicationContext
         _ui.BeginInvoke(() =>
         {
             _balloonRelease = latest;
-            _tray.ShowBalloonTip(10000, $"Peeko v{latest.Number} is out", "Click to get it from GitHub.", ToolTipIcon.None);
+            var body = latest.CanInstall && SelfUpdate.Possible ? "Click to install it." : "Click to get it from GitHub.";
+            _tray.ShowBalloonTip(10000, $"Peeko v{latest.Number} is out", body, ToolTipIcon.None);
         });
     }
 

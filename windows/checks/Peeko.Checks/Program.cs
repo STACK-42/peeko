@@ -17,6 +17,59 @@ var read = new TaskDefinition
     Params = new TaskParams { ProcessNames = new() { "AcroRd32" }, Minutes = 1, IdleCutoffSeconds = 120 },
 };
 
+// --- custom tasks and Mac compatibility
+{
+    var uuid = new System.Text.RegularExpressions.Regex("^custom-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
+    var time = TaskDefinition.CustomAppTime("FL64", "FL Studio", 45);
+    string Compact(object o) => System.Text.RegularExpressions.Regex.Replace(JsonSerializer.Serialize(o, Store.Json), @"\s", "");
+    var json = Compact(time);
+    Check("custom app time: the Mac's id shape (custom- + lowercase UUID)", uuid.IsMatch(time.Id) && time.IsCustom);
+    Check("custom app time: the Mac's title, icon and cutoff",
+        time.Title == "45 min in FL Studio" && time.Icon == "timer" && time.Type == VerifierType.AppTime
+        && time.Params.Minutes == 45 && time.Params.IdleCutoffSeconds == 120);
+    Check("custom app time: saved with processNames, in camelCase",
+        json.Contains("\"processNames\":[\"FL64\"]") && json.Contains("\"idleCutoffSeconds\":120") && json.Contains("\"type\":\"appTime\""));
+    var limit = TaskDefinition.CustomAppLimit("chrome", "Chrome", 60);
+    Check("custom app limit: the Mac's title and icon",
+        limit.Title == "Under 60 min in Chrome" && limit.Icon == "hourglass" && limit.Type == VerifierType.AppLimit && Verifiers.IsVerifiable(limit));
+    Check("custom manual: the Mac's id shape too", uuid.IsMatch(TaskDefinition.CustomManual(" Stretch ").Id));
+
+    // A custom task made on the Mac names its app by bundle ID only.
+    var macJson = """
+        {"id":"custom-0b1d","title":"60 min in Xcode","type":"appTime","icon":"timer",
+         "params":{"bundleIDs":["com.apple.dt.Xcode"],"minutes":60,"idleCutoffSeconds":120}}
+        """;
+    var mac = JsonSerializer.Deserialize<TaskDefinition>(macJson, Store.Json)!;
+    Check("mac task: bundle IDs only -> Mac only, not 'any app'", mac.IsMacOnly && !Verifiers.IsVerifiable(mac));
+    var anyApp = TaskDefinition.CustomAppTime("x", "x", 5);
+    anyApp.Params.ProcessNames = null;
+    Check("an app task with no apps at all still means any app", !anyApp.IsMacOnly && Verifiers.IsVerifiable(anyApp));
+    var tracker = new ActivityTracker();
+    var rec = new DayRecord("2026-03-10");
+    tracker.Record(new(t0, "notepad", 0), new[] { mac }, rec);
+    tracker.Record(new(t0.AddSeconds(10), "notepad", 0), new[] { mac }, rec);
+    Check("mac task: never credited from Windows apps", !rec.AccumulatedSeconds.ContainsKey(mac.Id));
+    Check("mac task: its bundleIDs survive a Windows save",
+        Compact(mac).Contains("\"bundleIDs\":[\"com.apple.dt.Xcode\"]"));
+
+    // A preset switched on in the Mac app gets this catalog's processNames, keeping its bundleIDs.
+    var macPreset = JsonSerializer.Deserialize<TaskDefinition>("""
+        {"id":"deep-work","title":"Deep work","type":"appTime","icon":"laptopcomputer",
+         "params":{"bundleIDs":["com.microsoft.VSCode"],"minutes":90}}
+        """, Store.Json)!;
+    var winPreset = new TaskDefinition
+    {
+        Id = "deep-work", Type = VerifierType.AppTime,
+        Params = new TaskParams { ProcessNames = new() { "Code" }, Minutes = 90 },
+    };
+    var adopted = Catalog.AdoptProcessNames(new[] { macPreset, mac }, new[] { winPreset });
+    Check("mac preset: adopts Windows processNames, so it ticks on both",
+        adopted && macPreset.Params.ProcessNames!.SequenceEqual(new[] { "Code" }) && Verifiers.IsVerifiable(macPreset)
+        && JsonSerializer.Serialize(macPreset, Store.Json).Contains("com.microsoft.VSCode"));
+    Check("mac preset: custom tasks have no preset to adopt from", mac.Params.ProcessNames is null);
+    Check("mac preset: nothing to adopt -> unchanged", !Catalog.AdoptProcessNames(new[] { macPreset }, new[] { winPreset }));
+}
+
 // --- tracker
 {
     var tracker = new ActivityTracker();
@@ -410,6 +463,85 @@ DayRecord Spans(params (DateTimeOffset s, DateTimeOffset e)[] spans)
         Check("updates: offline -> a problem, not a crash", (await new UpdateChecker(h).LatestAsync()).Problem!.StartsWith("can't reach GitHub"));
     }
 
+    // installing updates: signed with the Mac's Sparkle key, checked before anything is written
+    {
+        var seed = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        var testKey = UpdateSignature.PublicKeyFor(seed);
+        byte[] Zip(params (string Entry, byte[] Content)[] entries)
+        {
+            using var ms = new MemoryStream();
+            using (var archive = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, true))
+                foreach (var (entry, content) in entries)
+                    using (var s = archive.CreateEntry(entry).Open()) s.Write(content);
+            return ms.ToArray();
+        }
+        var exeBytes = System.Text.Encoding.UTF8.GetBytes("MZ new peeko");
+        var catalogBytes = System.Text.Encoding.UTF8.GetBytes("{\"presets\":[\"new\"]}");
+        var zip = Zip(("Peeko.exe", exeBytes), ("catalog.windows.json", catalogBytes));
+        var sig = UpdateSignature.Sign(zip, seed);
+        Check("signature: a good one verifies", UpdateSignature.IsValid(zip, sig, testKey));
+        var tampered = (byte[])zip.Clone();
+        tampered[^1] ^= 0xFF;
+        Check("signature: a changed byte fails", !UpdateSignature.IsValid(tampered, sig, testKey));
+        Check("signature: someone else's key fails", !UpdateSignature.IsValid(zip, sig));
+        Check("signature: junk fails without throwing", !UpdateSignature.IsValid(zip, "not base64!", testKey) && !UpdateSignature.IsValid(zip, "", testKey));
+
+        // the same public key as the Mac's SUPublicEDKey
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Resources", "Info.plist"))) root = root.Parent;
+        var plist = root is null ? "" : File.ReadAllText(Path.Combine(root.FullName, "Resources", "Info.plist"));
+        var macKey = System.Text.RegularExpressions.Regex.Match(plist, @"<key>SUPublicEDKey</key>\s*<string>([^<]+)</string>").Groups[1].Value;
+        Check("signature: Windows trusts the same key as the Mac's Sparkle", macKey == UpdateSignature.PublicKey);
+
+        var releases = """
+            [{"tag_name":"windows-v2","draft":false,"html_url":"https://x/w2","assets":[
+              {"name":"Peeko-Windows-v2.zip","browser_download_url":"https://x/zip"},
+              {"name":"Peeko-Windows-v2.zip.sha256","browser_download_url":"https://x/sha"},
+              {"name":"Peeko-Windows-v2.zip.sig","browser_download_url":"https://x/sig"}]},
+             {"tag_name":"windows-v1","draft":false,"html_url":"https://x/w1","assets":[
+              {"name":"Peeko-Windows-v1.zip","browser_download_url":"https://x/zip1"}]}]
+            """;
+        var latest = UpdateChecker.Newest(System.Text.Encoding.UTF8.GetBytes(releases))!;
+        Check("release assets: the zip and its signature", latest.ZipUrl == "https://x/zip" && latest.SignatureUrl == "https://x/sig" && latest.CanInstall);
+        Check("release assets: an unsigned release can't install itself", !new WindowsRelease(1, "u", "z", null).CanInstall);
+
+        var files = new Dictionary<string, byte[]> { ["https://x/zip"] = zip, ["https://x/sig"] = System.Text.Encoding.ASCII.GetBytes(sig + "\n") };
+        Task<byte[]> Get(string url) => Task.FromResult(files[url]);
+        var (got, problem) = await UpdatePackage.FetchAsync(latest, Get, testKey);
+        Check("fetch: a signed zip gives Peeko.exe and the catalog beside it",
+            problem is null && got!["Peeko.exe"].SequenceEqual(exeBytes) && got["catalog.windows.json"].SequenceEqual(catalogBytes));
+        files["https://x/zip"] = tampered;
+        (got, problem) = await UpdatePackage.FetchAsync(latest, Get, testKey);
+        Check("fetch: a tampered zip is refused", got is null && problem!.Contains("isn't signed by Peeko"));
+        Check("fetch: files in folders or with .. are refused", UpdatePackage.FilesIn(Zip(("../Peeko.exe", exeBytes))) is null
+            && UpdatePackage.FilesIn(Zip(("sub/Peeko.exe", exeBytes))) is null);
+        files["https://x/zip"] = Zip(("readme.txt", exeBytes));
+        files["https://x/sig"] = System.Text.Encoding.ASCII.GetBytes(UpdateSignature.Sign(files["https://x/zip"], seed));
+        Check("fetch: a signed zip without Peeko.exe is refused", (await UpdatePackage.FetchAsync(latest, Get, testKey)).Problem!.Contains("no Peeko.exe"));
+        Check("fetch: offline -> a problem, not a crash",
+            (await UpdatePackage.FetchAsync(latest, _ => throw new HttpRequestException("offline"), testKey)).Problem!.StartsWith("couldn't download"));
+
+        var swapDir = Path.Combine(Path.GetTempPath(), "peeko-swap-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(swapDir);
+        try
+        {
+            var current = Path.Combine(swapDir, "Peeko.exe");
+            File.WriteAllText(current, "old");
+            File.WriteAllText(Path.Combine(swapDir, "catalog.windows.json"), "old catalog");
+            UpdatePackage.Install(current, new Dictionary<string, byte[]> { ["Peeko.exe"] = exeBytes, ["catalog.windows.json"] = catalogBytes });
+            Check("install: the new exe takes the old one's place", File.ReadAllBytes(current).SequenceEqual(exeBytes));
+            Check("install: the catalog beside it is replaced too",
+                File.ReadAllBytes(Path.Combine(swapDir, "catalog.windows.json")).SequenceEqual(catalogBytes));
+            Check("install: the old exe waits as Peeko.exe.old, nothing staged is left",
+                File.ReadAllText(current + ".old") == "old" && !Directory.Exists(Path.Combine(swapDir, UpdatePackage.StagingFolder)));
+            File.WriteAllText(Path.Combine(swapDir, "notes.txt.new"), "someone else's");
+            UpdatePackage.CleanUp(current);
+            Check("install: cleaned up on the next start", !File.Exists(current + ".old"));
+            Check("install: cleanup never touches other files in the folder", File.Exists(Path.Combine(swapDir, "notes.txt.new")));
+        }
+        finally { try { Directory.Delete(swapDir, true); } catch { } }
+    }
+
     // launch at login: on once by default, never from a temporary folder
     {
         var temp = Path.GetTempPath();
@@ -419,6 +551,23 @@ DayRecord Spans(params (DateTimeOffset s, DateTimeOffset e)[] spans)
         Check("login default: waits while running from a zip in %TEMP%",
             !LaunchAtLoginDefault.ShouldApply(false, Path.Combine(temp, "Temp1_Peeko.zip", "Peeko.exe"), temp));
         Check("login default: no exe path, no change", !LaunchAtLoginDefault.ShouldApply(false, null, temp));
+
+        // issue #6: the Run value points at a copy that moved or was deleted
+        var folderA = Path.Combine(Path.GetTempPath(), "..", "apps", "A", "Peeko.exe");
+        var folderB = Path.Combine(Path.GetTempPath(), "..", "apps", "B", "Peeko.exe");
+        Check("login path: quoted, unquoted, with arguments",
+            LaunchAtLoginDefault.PathIn($"\"{folderA}\"") == folderA && LaunchAtLoginDefault.PathIn(folderA) == folderA
+            && LaunchAtLoginDefault.PathIn($"\"{folderA}\" --hidden") == folderA && LaunchAtLoginDefault.PathIn("  ") is null);
+        Check("login path: on for this exe reads as on (any letter case)",
+            LaunchAtLoginDefault.PointsAt($"\"{folderA}\"", folderA) && LaunchAtLoginDefault.PointsAt($"\"{folderA.ToUpperInvariant()}\"", folderA));
+        Check("issue #6: a value for another copy reads as off, not on",
+            !LaunchAtLoginDefault.PointsAt($"\"{folderA}\"", folderB) && !LaunchAtLoginDefault.PointsAt(null, folderB));
+        Check("issue #6: the build in folder B takes the value over",
+            LaunchAtLoginDefault.ShouldRepair($"\"{folderA}\"", folderB, temp));
+        Check("issue #6: nothing to repair when it's off or already ours",
+            !LaunchAtLoginDefault.ShouldRepair(null, folderB, temp) && !LaunchAtLoginDefault.ShouldRepair($"\"{folderB}\"", folderB, temp));
+        Check("issue #6: never repaired to an exe running from %TEMP%",
+            !LaunchAtLoginDefault.ShouldRepair($"\"{folderA}\"", Path.Combine(temp, "Temp1_Peeko.zip", "Peeko.exe"), temp));
     }
 
     // Duolingo, LeetCode, Codeforces, feeds
@@ -736,6 +885,26 @@ DayRecord Spans(params (DateTimeOffset s, DateTimeOffset e)[] spans)
         && cat.Presets.Where(p => p.Type is VerifierType.FolderActivity or VerifierType.GitCommits)
             .All(p => string.IsNullOrEmpty(p.Params.Path)));
     Check("preset ids are unique", cat.Presets.Select(p => p.Id).Distinct().Count() == cat.Presets.Count);
+
+    var music = cat.Presets.FirstOrDefault(p => p.Id == "music-practice");
+    Check("music preset: one name per app on its card",
+        music is not null && TaskDetail.AppNames(music) == "FL Studio / Ableton Live / REAPER / Cubase / Studio One / Bitwig Studio");
+
+    // Every app-time preset on the Mac has a twin here with processNames, so a tasks.json from the
+    // Mac adopts them (Catalog.AdoptProcessNames) instead of showing "Mac only".
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Resources", "catalog.json"))) dir = dir.Parent;
+    if (dir is null) Check("found the macOS catalog to compare with", false);
+    else
+    {
+        var mac = Store.LoadCatalog(Path.Combine(dir.FullName, "Resources", "catalog.json"));
+        var missing = mac.Presets
+            .Where(p => p.Type is VerifierType.AppTime or VerifierType.AppLimit && p.IsMacOnly)   // names Mac apps; an empty list ("any app", like screen time) works anywhere
+            .Where(p => cat.Presets.FirstOrDefault(w => w.Id == p.Id) is not { Params.ProcessNames.Count: > 0 })
+            .Select(p => p.Id).ToList();
+        Check($"every Mac app-time preset has a Windows twin{(missing.Count > 0 ? ": missing " + string.Join(", ", missing) : "")}",
+            missing.Count == 0);
+    }
 }
 
 // Tray popover placement: always clear of the taskbar.

@@ -34,7 +34,8 @@ public sealed class ActivityTracker
         _lastTick = sample.Now;
         if (delta <= 0) return;
 
-        foreach (var task in tasks.Where(t => t.Type is VerifierType.AppTime or VerifierType.AppLimit))
+        // A Mac-only task (apps named by bundle ID alone) would otherwise match every app here.
+        foreach (var task in tasks.Where(t => t.Type is VerifierType.AppTime or VerifierType.AppLimit && !t.IsMacOnly))
         {
             var counts = Matches(task, sample);
             if (task.Params.Continuous == true)
