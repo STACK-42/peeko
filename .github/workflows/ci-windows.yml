@@ -1,0 +1,40 @@
+name: CI (Windows)
+
+# The Windows port's checks and build on every push to main and every pull request that touches it.
+# Separate from ci.yml (the Mac build) so neither waits on the other. The Mac catalog is included
+# because a check compares it with the Windows one.
+on:
+  push:
+    branches: [main]
+    paths: ["windows/**", "Resources/catalog.json", ".github/workflows/ci-windows.yml"]
+  pull_request:
+    paths: ["windows/**", "Resources/catalog.json", ".github/workflows/ci-windows.yml"]
+  workflow_dispatch:
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ci-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Checks
+        run: dotnet run --project windows/checks/Peeko.Checks
+
+      - name: Build
+        run: dotnet build windows/src/Peeko.Windows -c Release -warnaserror
