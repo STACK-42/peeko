@@ -38,7 +38,7 @@ Early days. What works right now on the Mac (Windows has all of it except the Ti
 - starts when you log in, so it's always there (you can turn that off in Settings)
 - everything saved locally, with a fresh list each morning
 
-Peeko updates itself: it looks for a new version once a day, and **Settings → Check now** looks right away. That starts with v0.3.0; on v0.2.0 or older, install the new version once by hand. Windows works the same way from Peeko for Windows v2 on; on v1, install the new version once by hand.
+Peeko updates itself: it looks for a new version once a day, and **Settings → Check now** looks right away. That starts with v0.3.0; on v0.2.0 or older, install the new version once by hand. Windows works the same way from Peeko for Windows 1.1.0 on; on 1.0.0, install the new version once by hand.
 
 ## Install
 
@@ -64,7 +64,7 @@ To uninstall, quit Peeko, then delete `/Applications/Peeko.app`. If you want you
 
 ### Windows
 
-[Download Peeko for Windows](https://github.com/STACK-42/peeko/releases/download/windows-v2/Peeko-Windows-v2.zip) (v2, Windows 10 or 11, 64-bit), unzip it somewhere you'll keep it, and open `Peeko.exe`. Peeko isn't signed yet, so Windows may show "Windows protected your PC" the first time: click **More info**, then **Run anyway**. You only have to do that once.
+[Download Peeko for Windows](https://github.com/STACK-42/peeko/releases/download/windows-v2/Peeko-Windows-v2.zip) (1.1.0, Windows 10 or 11, 64-bit), unzip it somewhere you'll keep it, and open `Peeko.exe`. Peeko isn't signed yet, so Windows may show "Windows protected your PC" the first time: click **More info**, then **Run anyway**. You only have to do that once.
 
 Look for the Peeko face in the tray (it may be tucked under the `^` arrow). Left-click it to open Peeko, or right-click for a quick menu. It starts with Windows from then on; you can turn that off in Settings.
 

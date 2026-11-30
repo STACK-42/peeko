@@ -459,6 +459,13 @@ DayRecord Spans(params (DateTimeOffset s, DateTimeOffset e)[] spans)
         Check("updates: asks the releases API as Peeko-App", latest?.Number == 2 && problem is null
             && h.Requests[0].Url == UpdateChecker.ReleasesUrl && h.Requests[0].Headers!["User-Agent"] == "Peeko-App"
             && !h.Requests[0].Headers!.ContainsKey("Authorization"));
+        var titled = UpdateChecker.Newest(System.Text.Encoding.UTF8.GetBytes("""
+            [{"tag_name":"windows-v3","draft":false,"name":"Peeko for Windows 1.2.0","html_url":"https://x/w3"},
+             {"tag_name":"windows-v2","draft":false,"name":"Peeko for Windows windows-v2","html_url":"https://x/w2"}]
+            """))!;
+        Check("updates: the version comes from the title, the order from the tag", titled.Number == 3 && titled.Label == "1.2.0");
+        Check("updates: a title without a version reads as its release number", new WindowsRelease(2, "u").Label == "release 2"
+            && UpdateChecker.Newest(System.Text.Encoding.UTF8.GetBytes("""[{"tag_name":"windows-v2","name":"Peeko for Windows windows-v2"}]"""))!.Label == "release 2");
         h.Respond = _ => throw new HttpRequestException("offline");
         Check("updates: offline -> a problem, not a crash", (await new UpdateChecker(h).LatestAsync()).Problem!.StartsWith("can't reach GitHub"));
     }
