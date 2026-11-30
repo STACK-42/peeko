@@ -76,9 +76,14 @@ The Windows app in `windows/` has its own tags, `windows-v1`, `windows-v2` and s
 2. publishes a self-contained `Peeko.exe` for win-x64
 3. zips it as `Peeko-Windows-vN.zip` with a `.sha256` next to it
 4. signs the zip with `windows/tools/Peeko.SignUpdate`, using the same `SPARKLE_PRIVATE_KEY` secret as the Mac, and uploads the signature as `Peeko-Windows-vN.zip.sig`. Installed copies (v2 and later) install an update by themselves only when this signature matches `SUPublicEDKey`, so the job stops if the secret is missing. If the key ever changes, change `UpdateSignature.PublicKey` in `windows/src/Peeko.Core/Updates.cs` with it (a check compares the two)
-5. creates a prerelease that is never marked Latest, so `releases/latest` (the Mac download button and `install.sh`) keeps pointing at the Mac release
+5. creates a prerelease titled from `<Version>` (for example "Peeko for Windows 1.1.0"; the job stops if the tag's N isn't `<PeekoRelease>`) that is never marked Latest, so `releases/latest` (the Mac download button and `install.sh`) keeps pointing at the Mac release
 
-Before tagging, bump `<Version>` in `windows/src/Peeko.Windows/Peeko.Windows.csproj` and the `Build` string in `PeekoView.cs`, then point the README and site links at the new zip.
+Two numbers live in `windows/src/Peeko.Windows/Peeko.Windows.csproj`:
+
+- `<Version>` is what people see, MAJOR.MINOR.PATCH like the Mac's: the minor goes up for new features, the patch for fixes only. Windows 1.0.0 was `windows-v1` and 1.1.0 was `windows-v2`.
+- `<PeekoRelease>` is the N in the `windows-vN` tag. It goes up by exactly one every release, whatever `<Version>` does, because installed copies compare it with the tag to find updates.
+
+Before tagging, set both, bump the `Build` string in `PeekoView.cs`, then point the README and site links at the new zip.
 
 ## Not yet
 

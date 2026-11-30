@@ -7,7 +7,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Peeko</AssemblyName>
     <RootNamespace>Peeko.Windows</RootNamespace>
-    <Version>2.0.0</Version>
+    <!-- The version people see ("Peeko for Windows 1.1.0"): MAJOR.MINOR.PATCH, like the Mac's. -->
+    <Version>1.1.0</Version>
+    <!-- The update counter: the N in the windows-vN tag. Installed copies compare it with the tag to find
+         updates, so it goes up by one with every release, whatever the version does. -->
+    <PeekoRelease>2</PeekoRelease>
     <!-- the icon Explorer, shortcuts and the taskbar show; made by scripts/make-ico.py -->
     <ApplicationIcon>../../Resources/Peeko.ico</ApplicationIcon>
     <!-- lets `dotnet build` compile this from macOS/Linux; running needs Windows -->
@@ -15,6 +19,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Peeko.Core/Peeko.Core.csproj" />
+    <AssemblyMetadata Include="PeekoRelease" Value="$(PeekoRelease)" />
     <Content Include="../../Resources/catalog.windows.json" Link="catalog.windows.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

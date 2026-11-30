@@ -20,6 +20,19 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      # windows-vN needs <PeekoRelease>N</PeekoRelease>: installed copies compare that number with the tag
+      # to find updates. The release is titled from <Version>, like the Mac's "Peeko 0.3.0".
+      - name: Tag must match the app version
+        run: |
+          $n = "$env:GITHUB_REF_NAME" -replace '^windows-v', ''
+          [xml]$proj = Get-Content windows/src/Peeko.Windows/Peeko.Windows.csproj
+          $groups = $proj.Project.PropertyGroup
+          $version = $groups | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1
+          $release = $groups | ForEach-Object { $_.PeekoRelease } | Where-Object { $_ } | Select-Object -First 1
+          if (-not $version -or -not $release) { Write-Output "::error::Peeko.Windows.csproj needs <Version> and <PeekoRelease>"; exit 1 }
+          if ($release -ne $n) { Write-Output "::error::Tag $env:GITHUB_REF_NAME doesn't match <PeekoRelease>$release</PeekoRelease>"; exit 1 }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
       - name: Checks
         run: dotnet run --project windows/checks/Peeko.Checks
 
@@ -56,7 +69,7 @@ jobs:
       # Never "Latest": the Mac install script and download button follow releases/latest.
       - uses: softprops/action-gh-release@v3
         with:
-          name: Peeko for Windows ${{ github.ref_name }}
+          name: Peeko for Windows ${{ env.VERSION }}
           body: |
             An early preview of Peeko for Windows 10 and 11 (64-bit).
 

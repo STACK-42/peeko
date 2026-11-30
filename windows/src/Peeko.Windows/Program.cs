@@ -233,7 +233,7 @@ internal sealed class TrayContext : ApplicationContext
         {
             _balloonRelease = latest;
             var body = latest.CanInstall && SelfUpdate.Possible ? "Click to install it." : "Click to get it from GitHub.";
-            _tray.ShowBalloonTip(10000, $"Peeko v{latest.Number} is out", body, ToolTipIcon.None);
+            _tray.ShowBalloonTip(10000, $"Peeko {latest.Label} is out", body, ToolTipIcon.None);
         });
     }
 

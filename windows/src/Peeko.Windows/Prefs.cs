@@ -77,8 +77,14 @@ internal static class Prefs
         set { try { SetInt(AnnouncedReleaseName, value); } catch (Exception e) when (e is UnauthorizedAccessException or IOException) { } }
     }
 
-    /// <summary>This build's release number: the N in windows-vN, which is the major of the csproj Version.</summary>
-    public static int CurrentRelease => Assembly.GetEntryAssembly()?.GetName().Version?.Major ?? 0;
+    /// <summary>This build's release number: the N in windows-vN (PeekoRelease in the csproj), which updates compare.</summary>
+    public static int CurrentRelease =>
+        int.TryParse(Assembly.GetEntryAssembly()?.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "PeekoRelease")?.Value, out var n) ? n : 0;
+
+    /// <summary>The version people see, like "1.1.0" (Version in the csproj).</summary>
+    public static string DisplayVersion =>
+        Assembly.GetEntryAssembly()?.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "?";
 
     private static int GetInt(string name)
     {

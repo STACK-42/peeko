@@ -70,12 +70,16 @@ public static class LaunchAtLoginDefault
 }
 
 /// <summary>
-/// A Windows release on GitHub: the N in its windows-vN tag, its page, and (from windows-v2 on) the
-/// zip and its Ed25519 signature, which is what lets Peeko install it by itself.
+/// A Windows release on GitHub: the N in its windows-vN tag (what updates compare), its page, (from
+/// windows-v2 on) the zip and its Ed25519 signature, which is what lets Peeko install it by itself, and
+/// the version from its title ("Peeko for Windows 1.2.0"), which is only for showing.
 /// </summary>
-public sealed record WindowsRelease(int Number, string Url, string? ZipUrl = null, string? SignatureUrl = null)
+public sealed record WindowsRelease(int Number, string Url, string? ZipUrl = null, string? SignatureUrl = null, string? Version = null)
 {
     public bool CanInstall => ZipUrl is not null && SignatureUrl is not null;
+
+    /// <summary>"1.2.0", or "release 3" when the title has no version.</summary>
+    public string Label => Version ?? $"release {Number}";
 }
 
 /// <summary>
@@ -87,6 +91,7 @@ public sealed class UpdateChecker
     public static readonly TimeSpan Interval = TimeSpan.FromDays(1);
     public const string ReleasesUrl = "https://api.github.com/repos/STACK-42/peeko/releases?per_page=30";
     private static readonly Regex Tag = new(@"^windows-v(\d{1,6})$");
+    private static readonly Regex TitleVersion = new(@"\b(\d{1,4}\.\d{1,4}\.\d{1,4})\b");
 
     private readonly IHttp _http;
 
@@ -132,6 +137,8 @@ public sealed class UpdateChecker
             if (!match.Success) continue;
             var number = int.Parse(match.Groups[1].Value);
             var url = r.TryGetProperty("html_url", out var u) ? u.GetString() : null;
+            var title = r.TryGetProperty("name", out var nm) && nm.ValueKind == JsonValueKind.String ? nm.GetString() ?? "" : "";
+            var version = TitleVersion.Match(title) is { Success: true } vm ? vm.Groups[1].Value : null;
             string? zip = null, signature = null;
             if (r.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
                 foreach (var a in assets.EnumerateArray())
@@ -142,7 +149,7 @@ public sealed class UpdateChecker
                     else if (name == $"Peeko-Windows-v{number}.zip.sig") signature = link;
                 }
             if (best is null || number > best.Number)
-                best = new WindowsRelease(number, url ?? $"https://github.com/STACK-42/peeko/releases/tag/{tag}", zip, signature);
+                best = new WindowsRelease(number, url ?? $"https://github.com/STACK-42/peeko/releases/tag/{tag}", zip, signature, version);
         }
         return best;
     }

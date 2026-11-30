@@ -27,7 +27,7 @@ internal sealed class PeekoView : Control
     public const float PopW = 320, HeaderH = 64, TabsH = 28, PopContentH = 400, FooterH = 36;
     public const float PopTotalH = HeaderH + TabsH + PopContentH + FooterH;
     private const float SidebarW = 230;
-    private const string Version = "1.0.0";
+    private static readonly string Version = Prefs.DisplayVersion;
     private const string Build = "build 17";
 
     private readonly ViewMode _mode;
@@ -1450,7 +1450,7 @@ internal sealed class PeekoView : Control
         }
         var current = Prefs.CurrentRelease;
         if (latest is null) Say($"Couldn't check for updates: {problem}.");
-        else if (latest.Number <= current) Say($"You're on the newest version (v{current}).");
+        else if (latest.Number <= current) Say($"You're on the newest version ({Prefs.DisplayVersion}).");
         else
         {
             Prefs.AnnouncedRelease = Math.Max(Prefs.AnnouncedRelease, latest.Number);
@@ -1468,11 +1468,11 @@ internal sealed class PeekoView : Control
         var current = Prefs.CurrentRelease;
         if (!latest.CanInstall || !SelfUpdate.Possible)
         {
-            OfferReleasePage(latest, $"Peeko v{latest.Number} is out (you have v{current}). Open the download page?");
+            OfferReleasePage(latest, $"Peeko {latest.Label} is out (you have {Prefs.DisplayVersion}). Open the download page?");
             return;
         }
         var answer = Dialog(() => MessageBox.Show(this,
-            $"Peeko v{latest.Number} is out (you have v{current}). Install it now? Peeko restarts by itself.", "Peeko",
+            $"Peeko {latest.Label} is out (you have {Prefs.DisplayVersion}). Install it now? Peeko restarts by itself.", "Peeko",
             MessageBoxButtons.YesNo));
         if (answer != DialogResult.Yes) return;
 
@@ -1493,7 +1493,7 @@ internal sealed class PeekoView : Control
         try { SelfUpdate.StartNewVersion(); }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            Say($"Peeko v{latest.Number} is installed. Open Peeko again to start it.");
+            Say($"Peeko {latest.Label} is installed. Open Peeko again to start it.");
         }
         _quit();
     }
